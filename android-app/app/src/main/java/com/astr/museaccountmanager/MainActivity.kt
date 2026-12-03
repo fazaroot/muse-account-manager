@@ -107,6 +107,9 @@ data class AccountGroup(val id: String, val name: String)
 data class LogEntry(val message: String, val created: Long)
 data class ChatEntry(val id: Long, val label: String, val chatId: String, val kind: String, val allowSend: Boolean, val createdAt: Long)
 data class BridgeRequest(val id: Long, val correlationId: String, val action: String, val chatRef: String, val payload: String, val status: String, val createdAt: Long)
+data class JobEntry(val id: Long, val kind: String, val prompt: String, val accountLabel: String, val status: String, val createdAt: Long)
+data class ApiKeyEntry(val id: Long, val name: String, val scope: String, val createdAt: Long, val revoked: Boolean)
+data class ConnectedApp(val id: Long, val name: String, val createdAt: Long, val revoked: Boolean)
 
 object CryptoBox {
     fun randomSalt(): ByteArray = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -137,7 +140,7 @@ object CryptoBox {
     }
 }
 
-class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-manager.db", null, 2) {
+class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-manager.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE accounts(id TEXT PRIMARY KEY,label TEXT NOT NULL UNIQUE COLLATE NOCASE,display_name TEXT NOT NULL,email_masked TEXT NOT NULL,email_cipher TEXT,group_id TEXT,notes_cipher TEXT,profile_name TEXT NOT NULL UNIQUE,session_status TEXT NOT NULL,last_active INTEGER,created INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE account_groups(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE COLLATE NOCASE)")
@@ -145,11 +148,17 @@ class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-mana
         db.execSQL("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
         db.execSQL("CREATE TABLE chat_directory(id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT NOT NULL,chat_id TEXT NOT NULL UNIQUE,kind TEXT NOT NULL,allow_send INTEGER NOT NULL,created INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE bridge_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,correlation_id TEXT NOT NULL UNIQUE,action TEXT NOT NULL,chat_ref TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,prompt TEXT NOT NULL,account_label TEXT NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE api_keys(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,key_hash TEXT NOT NULL,scope TEXT NOT NULL,created INTEGER NOT NULL,revoked INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE connected_apps(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,created INTEGER NOT NULL,revoked INTEGER NOT NULL)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         db.execSQL("CREATE TABLE IF NOT EXISTS chat_directory(id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT NOT NULL,chat_id TEXT NOT NULL UNIQUE,kind TEXT NOT NULL,allow_send INTEGER NOT NULL,created INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS bridge_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,correlation_id TEXT NOT NULL UNIQUE,action TEXT NOT NULL,chat_ref TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,prompt TEXT NOT NULL,account_label TEXT NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS api_keys(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,key_hash TEXT NOT NULL,scope TEXT NOT NULL,created INTEGER NOT NULL,revoked INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS connected_apps(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,created INTEGER NOT NULL,revoked INTEGER NOT NULL)")
     }
 
     fun setting(key: String): String? = readableDatabase.query("settings", arrayOf("value"), "key=?", arrayOf(key), null, null, null).use {
@@ -311,6 +320,62 @@ class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-mana
         log(null, "Registry import: $imported chat")
         return imported
     }
+
+    fun jobs(): List<JobEntry> = readableDatabase.query("jobs", arrayOf("id", "kind", "prompt", "account_label", "status", "created"), null, null, null, null, "created DESC").use { cursor ->
+        buildList { while (cursor.moveToNext()) add(JobEntry(cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getString(3), cursor.getString(4), cursor.getLong(5))) }
+    }
+
+    fun addJob(kind: String, prompt: String, accountLabel: String) {
+        writableDatabase.insert("jobs", null, ContentValues().apply {
+            put("kind", kind); put("prompt", prompt.trim()); put("account_label", accountLabel); put("status", "queued"); put("created", System.currentTimeMillis())
+        })
+        log(null, "Job queued: $kind untuk $accountLabel")
+    }
+
+    fun setJobStatus(id: Long, status: String) {
+        writableDatabase.update("jobs", ContentValues().apply { put("status", status) }, "id=?", arrayOf(id.toString()))
+        log(null, "Job #$id -> $status")
+    }
+
+    fun deleteJob(id: Long) {
+        writableDatabase.delete("jobs", "id=?", arrayOf(id.toString()))
+        log(null, "Job #$id dihapus")
+    }
+
+    fun apiKeys(): List<ApiKeyEntry> = readableDatabase.query("api_keys", arrayOf("id", "name", "scope", "created", "revoked"), null, null, null, null, "created DESC").use { cursor ->
+        buildList { while (cursor.moveToNext()) add(ApiKeyEntry(cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getLong(3), cursor.getInt(4) == 1)) }
+    }
+
+    fun createApiKey(name: String, scope: String): String {
+        val raw = "msk_" + UUID.randomUUID().toString().replace("-", "")
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString("") { "%02x".format(it) }
+        writableDatabase.insert("api_keys", null, ContentValues().apply {
+            put("name", name.trim()); put("key_hash", hash); put("scope", scope); put("created", System.currentTimeMillis()); put("revoked", 0)
+        })
+        log(null, "API key dibuat: ${name.trim()} ($scope)")
+        return raw
+    }
+
+    fun revokeApiKey(id: Long) {
+        writableDatabase.update("api_keys", ContentValues().apply { put("revoked", 1) }, "id=?", arrayOf(id.toString()))
+        log(null, "API key #$id dicabut")
+    }
+
+    fun connectedApps(): List<ConnectedApp> = readableDatabase.query("connected_apps", arrayOf("id", "name", "created", "revoked"), null, null, null, null, "created DESC").use { cursor ->
+        buildList { while (cursor.moveToNext()) add(ConnectedApp(cursor.getLong(0), cursor.getString(1), cursor.getLong(2), cursor.getInt(3) == 1)) }
+    }
+
+    fun approveApp(name: String) {
+        writableDatabase.insert("connected_apps", null, ContentValues().apply {
+            put("name", name.trim()); put("created", System.currentTimeMillis()); put("revoked", 0)
+        })
+        log(null, "Agent disetujui: ${name.trim()}")
+    }
+
+    fun revokeApp(id: Long) {
+        writableDatabase.update("connected_apps", ContentValues().apply { put("revoked", 1) }, "id=?", arrayOf(id.toString()))
+        log(null, "Agent #$id dicabut")
+    }
 }
 
 fun maskEmail(email: String): String {
@@ -364,6 +429,9 @@ fun App(db: AccountDb) {
     val logs = remember(refresh) { db.logs() }
     val chats = remember(refresh) { db.chats() }
     val bridgeRequests = remember(refresh) { db.bridgeRequests() }
+    val jobs = remember(refresh) { db.jobs() }
+    val apiKeys = remember(refresh) { db.apiKeys() }
+    val connectedApps = remember(refresh) { db.connectedApps() }
 
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -420,7 +488,7 @@ fun App(db: AccountDb) {
                             }
                             3 -> GroupsScreen(groups) { name -> db.ensureGroup(name); refresh++ }
                             4 -> ChatScreen(db, chats, bridgeRequests) { refresh++ }
-                            5 -> McpScreen(db, chats, bridgeRequests, logs) { refresh++ }
+                            5 -> McpScreen(db, accounts, chats, bridgeRequests, jobs, apiKeys, connectedApps, logs, onOpenAccount = { account -> openClaude(context, db, account) { refresh++ } }) { refresh++ }
                             else -> SecurityScreen(accounts, logs) { passphrase = null }
                         }
                     }
@@ -847,11 +915,19 @@ fun ChatScreen(db: AccountDb, chats: List<ChatEntry>, bridgeRequests: List<Bridg
 }
 
 @Composable
-fun McpScreen(db: AccountDb, chats: List<ChatEntry>, bridgeRequests: List<BridgeRequest>, logs: List<LogEntry>, onChanged: () -> Unit) {
+fun McpScreen(db: AccountDb, accounts: List<Account>, chats: List<ChatEntry>, bridgeRequests: List<BridgeRequest>, jobs: List<JobEntry>, apiKeys: List<ApiKeyEntry>, connectedApps: List<ConnectedApp>, logs: List<LogEntry>, onOpenAccount: (Account) -> Unit, onChanged: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var importText by remember { mutableStateOf("") }
-    val localTools = listOf("directory_list", "directory_set", "bridge_queue_create", "bridge_request_get", "registry_export", "registry_import", "audit_log")
+    var jobKind by remember { mutableStateOf("chat") }
+    var jobPrompt by remember { mutableStateOf("") }
+    var keyName by remember { mutableStateOf("") }
+    var keyScope by remember { mutableStateOf("read") }
+    var newKey by remember { mutableStateOf<String?>(null) }
+    var approvalCode by remember { mutableStateOf("") }
+    var appName by remember { mutableStateOf("") }
+    var enteredCode by remember { mutableStateOf("") }
+    val localTools = listOf("directory_list", "directory_set", "bridge_queue_create", "bridge_request_get", "registry_export", "registry_import", "job_create", "job_list", "job_cancel", "api_key_create", "audit_log")
     val linkTools = listOf("chat_send", "chat_ask", "chat_history", "chat_events", "voice_target")
     LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { Spacer(Modifier.height(4.dp)) }
@@ -879,6 +955,92 @@ fun McpScreen(db: AccountDb, chats: List<ChatEntry>, bridgeRequests: List<Bridge
                         clipboard.setText(AnnotatedString(config)); Toast.makeText(context, "Config MCP disalin", Toast.LENGTH_SHORT).show()
                     }
                     GlassButton("Salin registry JSON", modifier = Modifier.fillMaxWidth()) { clipboard.setText(AnnotatedString(db.exportDirectoryJson())); Toast.makeText(context, "Registry disalin", Toast.LENGTH_SHORT).show() }
+                }
+            }
+        }
+        item { SectionTitle("Studio Jobs") }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatusPill("JOB QUEUE", NeonOrange)
+                    Text("Job menyiapkan prompt untuk akun aktif. Eksekusi tetap kamu lakukan sendiri di Muse resmi; aplikasi tidak mengotomasi sesi Muse.", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                    ChipRow(listOf("chat", "image", "video"), jobKind) { jobKind = it }
+                    GlassTextField(jobPrompt, { jobPrompt = it }, "Prompt job")
+                    NeonButton("Antrekan job", modifier = Modifier.fillMaxWidth(), enabled = jobPrompt.isNotBlank()) {
+                        val accountLabel = accounts.firstOrNull { it.isActive }?.label ?: accounts.firstOrNull()?.label ?: "tanpa akun"
+                        db.addJob(jobKind, jobPrompt, accountLabel); jobPrompt = ""; Toast.makeText(context, "Job queued", Toast.LENGTH_SHORT).show(); onChanged()
+                    }
+                }
+            }
+        }
+        items(jobs.size) { index ->
+            val job = jobs[index]
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${job.kind} • ${job.accountLabel}", color = TextPrimary, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        StatusPill(job.status.uppercase(), if (job.status == "done") Success else NeonAmber)
+                    }
+                    Text(job.prompt, color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassButton("Jalankan", modifier = Modifier.weight(1f)) {
+                            clipboard.setText(AnnotatedString(job.prompt))
+                            val account = accounts.firstOrNull { it.label == job.accountLabel } ?: accounts.firstOrNull { it.isActive } ?: accounts.firstOrNull()
+                            if (account != null) { db.setJobStatus(job.id, "running"); onOpenAccount(account); onChanged() } else Toast.makeText(context, "Buat akun dulu", Toast.LENGTH_LONG).show()
+                        }
+                        GlassButton("Selesai", modifier = Modifier.weight(1f)) { db.setJobStatus(job.id, "done"); onChanged() }
+                        GlassButton("Batal", modifier = Modifier.weight(1f)) { db.setJobStatus(job.id, "cancelled"); onChanged() }
+                    }
+                }
+            }
+        }
+        item { SectionTitle("Agent Connect") }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatusPill("API KEY + APPROVAL", NeonAmber)
+                    Text("API key lokal untuk tooling MCP kamu: tersimpan sebagai hash, bisa dicabut kapan saja. Approval agent memakai kode 6 digit yang tampil di layar ini.", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                    GlassTextField(keyName, { keyName = it }, "Nama API key")
+                    ChipRow(listOf("read", "write"), keyScope) { keyScope = it }
+                    NeonButton("Buat API key", modifier = Modifier.fillMaxWidth(), enabled = keyName.isNotBlank()) {
+                        newKey = db.createApiKey(keyName, keyScope); keyName = ""; onChanged()
+                    }
+                    newKey?.let { key ->
+                        Text("Key baru (salin sekarang, tidak ditampilkan lagi):", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                        Text(key, color = NeonAmber, style = MaterialTheme.typography.bodyMedium)
+                        GlassButton("Salin key", modifier = Modifier.fillMaxWidth()) { clipboard.setText(AnnotatedString(key)); Toast.makeText(context, "Key disalin", Toast.LENGTH_SHORT).show() }
+                    }
+                    GlassButton("Buat kode approval", modifier = Modifier.fillMaxWidth()) { approvalCode = (100000..999999).random().toString() }
+                    if (approvalCode.isNotEmpty()) Text("Kode approval: $approvalCode", color = NeonAmber, style = MaterialTheme.typography.titleMedium)
+                    GlassTextField(appName, { appName = it }, "Nama agent/app")
+                    GlassTextField(enteredCode, { enteredCode = it }, "Masukkan kode 6 digit")
+                    NeonButton("Setujui agent", modifier = Modifier.fillMaxWidth(), enabled = appName.isNotBlank() && approvalCode.isNotEmpty() && enteredCode == approvalCode) {
+                        db.approveApp(appName); appName = ""; enteredCode = ""; approvalCode = ""; Toast.makeText(context, "Agent disetujui", Toast.LENGTH_SHORT).show(); onChanged()
+                    }
+                }
+            }
+        }
+        items(apiKeys.size) { index ->
+            val key = apiKeys[index]
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(key.name, color = TextPrimary, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("scope ${key.scope} • ${if (key.revoked) "dicabut" else "aktif"}", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (!key.revoked) GlassButton("Cabut") { db.revokeApiKey(key.id); onChanged() }
+                }
+            }
+        }
+        items(connectedApps.size) { index ->
+            val app = connectedApps[index]
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(app.name, color = TextPrimary, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (app.revoked) "dicabut" else "terhubung", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (!app.revoked) GlassButton("Cabut") { db.revokeApp(app.id); onChanged() }
                 }
             }
         }
