@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.Bundle
 import android.util.Base64
@@ -101,6 +102,10 @@ data class Account(
     val sessionStatus: String,
     val lastActive: Long?,
     val isActive: Boolean,
+    val muted: Boolean = false,
+    val unreadCount: Int = 0,
+    val repliesToday: Int = 0,
+    val lastOpened: Long? = null,
 )
 
 data class AccountGroup(val id: String, val name: String)
@@ -140,9 +145,9 @@ object CryptoBox {
     }
 }
 
-class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-manager.db", null, 3) {
+class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-manager.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE accounts(id TEXT PRIMARY KEY,label TEXT NOT NULL UNIQUE COLLATE NOCASE,display_name TEXT NOT NULL,email_masked TEXT NOT NULL,email_cipher TEXT,group_id TEXT,notes_cipher TEXT,profile_name TEXT NOT NULL UNIQUE,session_status TEXT NOT NULL,last_active INTEGER,created INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE accounts(id TEXT PRIMARY KEY,label TEXT NOT NULL UNIQUE COLLATE NOCASE,display_name TEXT NOT NULL,email_masked TEXT NOT NULL,email_cipher TEXT,group_id TEXT,notes_cipher TEXT,profile_name TEXT NOT NULL UNIQUE,session_status TEXT NOT NULL,last_active INTEGER,created INTEGER NOT NULL,muted INTEGER NOT NULL DEFAULT 0,unread_count INTEGER NOT NULL DEFAULT 0,replies_today INTEGER NOT NULL DEFAULT 0,replies_date TEXT,last_opened INTEGER)")
         db.execSQL("CREATE TABLE account_groups(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE COLLATE NOCASE)")
         db.execSQL("CREATE TABLE activity_logs(id TEXT PRIMARY KEY,account_id TEXT,message TEXT NOT NULL,created INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
@@ -154,12 +159,30 @@ class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-mana
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        addColumnIfMissing(db, "accounts", "muted", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(db, "accounts", "unread_count", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(db, "accounts", "replies_today", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(db, "accounts", "replies_date", "TEXT")
+        addColumnIfMissing(db, "accounts", "last_opened", "INTEGER")
         db.execSQL("CREATE TABLE IF NOT EXISTS chat_directory(id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT NOT NULL,chat_id TEXT NOT NULL UNIQUE,kind TEXT NOT NULL,allow_send INTEGER NOT NULL,created INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS bridge_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,correlation_id TEXT NOT NULL UNIQUE,action TEXT NOT NULL,chat_ref TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,prompt TEXT NOT NULL,account_label TEXT NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS api_keys(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,key_hash TEXT NOT NULL,scope TEXT NOT NULL,created INTEGER NOT NULL,revoked INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS connected_apps(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,created INTEGER NOT NULL,revoked INTEGER NOT NULL)")
     }
+
+    private fun addColumnIfMissing(db: SQLiteDatabase, table: String, column: String, definition: String) {
+        val exists = db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            var found = false
+            while (cursor.moveToNext()) {
+                if (cursor.getString(1) == column) found = true
+            }
+            found
+        }
+        if (!exists) db.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
+    }
+
+    private fun todayString(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
     fun setting(key: String): String? = readableDatabase.query("settings", arrayOf("value"), "key=?", arrayOf(key), null, null, null).use {
         if (it.moveToFirst()) it.getString(0) else null
@@ -194,10 +217,11 @@ class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-mana
     fun accounts(): List<Account> {
         val groupNames = groups().associate { it.id to it.name }
         val active = activeId()
-        return readableDatabase.query("accounts", arrayOf("id", "label", "display_name", "email_masked", "group_id", "profile_name", "session_status", "last_active"), null, null, null, null, "label COLLATE NOCASE").use { cursor ->
+        return readableDatabase.query("accounts", arrayOf("id", "label", "display_name", "email_masked", "group_id", "profile_name", "session_status", "last_active", "muted", "unread_count", "replies_today", "replies_date", "last_opened"), null, null, null, null, "label COLLATE NOCASE").use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
                     val id = cursor.getString(0)
+                    val repliesDate = if (cursor.isNull(11)) null else cursor.getString(11)
                     add(
                         Account(
                             id = id,
@@ -209,6 +233,10 @@ class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-mana
                             sessionStatus = cursor.getString(6),
                             lastActive = if (cursor.isNull(7)) null else cursor.getLong(7),
                             isActive = id == active,
+                            muted = cursor.getInt(8) == 1,
+                            unreadCount = cursor.getInt(9),
+                            repliesToday = if (repliesDate == todayString()) cursor.getInt(10) else 0,
+                            lastOpened = if (cursor.isNull(12)) null else cursor.getLong(12),
                         ),
                     )
                 }
@@ -242,6 +270,37 @@ class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-mana
             put("last_active", System.currentTimeMillis())
         }, "id=?", arrayOf(id))
         log(id, "Status sesi: $status")
+    }
+
+    fun setMuted(id: String, muted: Boolean) {
+        writableDatabase.update("accounts", ContentValues().apply { put("muted", if (muted) 1 else 0) }, "id=?", arrayOf(id))
+        log(id, if (muted) "Notifikasi akun dibisukan" else "Notifikasi akun diaktifkan")
+    }
+
+    fun markOpened(id: String) {
+        val now = System.currentTimeMillis()
+        writableDatabase.update("accounts", ContentValues().apply {
+            put("last_opened", now)
+            put("last_active", now)
+            put("unread_count", 0)
+        }, "id=?", arrayOf(id))
+    }
+
+    fun recordReplyFinished(profileName: String, visible: Boolean): Account? {
+        val row = readableDatabase.query("accounts", arrayOf("id", "unread_count", "replies_today", "replies_date"), "profile_name=?", arrayOf(profileName), null, null, null).use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            Triple(cursor.getString(0), cursor.getInt(1), cursor.getInt(2) to if (cursor.isNull(3)) null else cursor.getString(3))
+        }
+        val today = todayString()
+        val repliesToday = if (row.third.second == today) row.third.first + 1 else 1
+        writableDatabase.update("accounts", ContentValues().apply {
+            put("replies_today", repliesToday)
+            put("replies_date", today)
+            put("unread_count", if (visible) row.second else row.second + 1)
+            put("last_active", System.currentTimeMillis())
+        }, "id=?", arrayOf(row.first))
+        log(row.first, "Balasan Muse selesai terdeteksi")
+        return accounts().firstOrNull { it.profileName == profileName }
     }
 
     fun deleteAccount(account: Account) {
@@ -471,11 +530,21 @@ fun App(db: AccountDb) {
                     AppHeader(accounts.firstOrNull { it.isActive }) { tab = 6 }
                     Box(modifier = Modifier.weight(1f)) {
                         when (tab) {
-                            0 -> Dashboard(accounts, groups, logs) { tab = 2 }
+                            0 -> Dashboard(
+                                accounts = accounts,
+                                groups = groups,
+                                logs = logs,
+                                onAddAccount = { tab = 2 },
+                                onOpen = { account -> openClaude(context, db, account) { refresh++ } },
+                                onReload = { account -> openClaude(context, db, account, reload = true) { refresh++ } },
+                                onToggleMute = { account -> db.setMuted(account.id, !account.muted); refresh++ },
+                            )
                             1 -> AccountList(
                                 accounts = accounts,
                                 onAddAccount = { tab = 2 },
                                 onOpen = { account -> openClaude(context, db, account) { refresh++ } },
+                                onReload = { account -> openClaude(context, db, account, reload = true) { refresh++ } },
+                                onToggleMute = { account -> db.setMuted(account.id, !account.muted); refresh++ },
                                 onConfirm = { account -> db.setSession(account.id, "confirmed_by_user"); refresh++ },
                                 onActive = { account -> db.setActive(account.id); db.log(account.id, "Akun aktif: ${account.label}"); refresh++ },
                                 onRemoveSession = { account -> removeSession(context, db, account); refresh++ },
@@ -493,7 +562,7 @@ fun App(db: AccountDb) {
                         }
                     }
                     Text("Faza X TCP • by Astr", color = TextMuted.copy(alpha = 0.72f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp))
-                    BottomNav(tab) { tab = it }
+                    BottomNav(tab, accounts.sumOf { it.unreadCount }) { tab = it }
                 }
             }
         }
@@ -547,7 +616,7 @@ fun AppHeader(active: Account?, onSecurity: () -> Unit) {
 }
 
 @Composable
-fun BottomNav(selected: Int, onSelect: (Int) -> Unit) {
+fun BottomNav(selected: Int, unreadCount: Int, onSelect: (Int) -> Unit) {
     val items = listOf("Home", "Akun", "Tambah", "Grup", "Chat", "MCP")
     Box(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 14.dp, top = 8.dp)) {
         Row(
@@ -563,6 +632,12 @@ fun BottomNav(selected: Int, onSelect: (Int) -> Unit) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(label, color = if (active) Color(0xFF1B0E02) else TextPrimary.copy(alpha = 0.82f), style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    if (index == 0 && unreadCount > 0) {
+                        Box(
+                            modifier = Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 6.dp).clip(CircleShape).background(Danger).padding(horizontal = 6.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center,
+                        ) { Text(unreadCount.coerceAtMost(99).toString(), color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) }
+                    }
                 }
             }
         }
@@ -653,17 +728,28 @@ fun LockScreen(hasVault: Boolean, onSetup: (String) -> Unit, onUnlock: (String) 
 }
 
 @Composable
-fun Dashboard(accounts: List<Account>, groups: List<AccountGroup>, logs: List<LogEntry>, onAddAccount: () -> Unit) {
+fun Dashboard(accounts: List<Account>, groups: List<AccountGroup>, logs: List<LogEntry>, onAddAccount: () -> Unit, onOpen: (Account) -> Unit, onReload: (Account) -> Unit, onToggleMute: (Account) -> Unit) {
     val active = accounts.firstOrNull { it.isActive }
+    val sortedAccounts = accounts.sortedWith(
+        compareByDescending<Account> { it.isActive }
+            .thenByDescending { it.unreadCount }
+            .thenByDescending { it.lastOpened ?: it.lastActive ?: 0L }
+            .thenBy { it.label.lowercase() },
+    )
     LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    StatusPill("CONTROL CENTER", NeonOrange)
+                    StatusPill("DASHBOARD AKUN", NeonOrange)
                     Text(active?.label ?: "Belum ada akun aktif", style = MaterialTheme.typography.headlineLarge, color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text("Kelola profil Muse lokal dengan sesi WebView terpisah per akun. Login tetap dilakukan sendiri di muse.ai resmi.", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Status login adalah terakhir diketahui dari aplikasi ini. Balasan dan belum dibaca dihitung lokal saat WebView akun masih hidup dan deteksi selesai menjawab berhasil.", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatGlass("Akun", accounts.size.toString(), Modifier.weight(1f))
+                        StatGlass("Login", accounts.count { it.sessionStatus == "confirmed_by_user" }.toString(), Modifier.weight(1f))
+                        StatGlass("Balasan", accounts.sumOf { it.repliesToday }.toString(), Modifier.weight(1f))
+                        StatGlass("Unread", accounts.sumOf { it.unreadCount }.toString(), Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatGlass("Grup", groups.size.toString(), Modifier.weight(1f))
                         StatGlass("Profil", if (multiProfileSupported()) "ON" else "OFF", Modifier.weight(1f))
                     }
@@ -681,9 +767,9 @@ fun Dashboard(accounts: List<Account>, groups: List<AccountGroup>, logs: List<Lo
                 }
             }
         }
-        item { SectionTitle("Akun terbaru") }
+        item { SectionTitle("Semua akun") }
         if (accounts.isEmpty()) item { EmptyGlass("Belum ada akun", "Tambahkan akun dari menu Tambah, lalu login di jendela Muse resmi.", "Tambah akun", onAddAccount) }
-        items(accounts.take(5)) { account -> AccountSummaryCard(account) }
+        items(sortedAccounts) { account -> DashboardAccountCard(account, onOpen, onReload, onToggleMute) }
         item { SectionTitle("Aktivitas terakhir") }
         if (logs.isEmpty()) item { EmptyGlass("Belum ada aktivitas", "Log lokal akan muncul setelah akun ditambah atau sesi dibuka.") }
         items(logs.take(8)) { log -> LogGlass(log) }
@@ -725,7 +811,25 @@ fun LogGlass(log: LogEntry) {
 }
 
 @Composable
-fun AccountList(accounts: List<Account>, onAddAccount: () -> Unit, onOpen: (Account) -> Unit, onConfirm: (Account) -> Unit, onActive: (Account) -> Unit, onRemoveSession: (Account) -> Unit, onDelete: (Account) -> Unit) {
+fun DashboardAccountCard(account: Account, onOpen: (Account) -> Unit, onReload: (Account) -> Unit, onToggleMute: (Account) -> Unit) {
+    GlassCard(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            AccountCard(account)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatGlass("Balasan", account.repliesToday.toString(), Modifier.weight(1f))
+                StatGlass("Unread", account.unreadCount.toString(), Modifier.weight(1f))
+                StatGlass("Notif", if (account.muted) "BISU" else "ON", Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NeonButton("Buka", modifier = Modifier.weight(1f)) { onOpen(account) }
+                GlassButton("Muat ulang", modifier = Modifier.weight(1f)) { onReload(account) }
+                GlassButton(if (account.muted) "Aktifkan" else "Bisukan", modifier = Modifier.weight(1f)) { onToggleMute(account) }
+            }
+        }
+    }
+}
+
+fun AccountList(accounts: List<Account>, onAddAccount: () -> Unit, onOpen: (Account) -> Unit, onReload: (Account) -> Unit, onToggleMute: (Account) -> Unit, onConfirm: (Account) -> Unit, onActive: (Account) -> Unit, onRemoveSession: (Account) -> Unit, onDelete: (Account) -> Unit) {
     LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { Spacer(Modifier.height(4.dp)) }
         item { SectionTitle("Semua akun") }
@@ -736,7 +840,11 @@ fun AccountList(accounts: List<Account>, onAddAccount: () -> Unit, onOpen: (Acco
                     AccountCard(account)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NeonButton("Buka Muse", modifier = Modifier.weight(1f)) { onOpen(account) }
+                        GlassButton("Muat ulang", modifier = Modifier.weight(1f)) { onReload(account) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassButton("Sudah login", modifier = Modifier.weight(1f)) { onConfirm(account) }
+                        GlassButton(if (account.muted) "Aktifkan notif" else "Bisukan", modifier = Modifier.weight(1f)) { onToggleMute(account) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { onActive(account) }) { Text("Aktifkan", color = NeonAmber) }
@@ -766,10 +874,13 @@ fun AccountCard(account: Account) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(account.label, color = TextPrimary, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (account.isActive) StatusPill("AKTIF", NeonOrange)
+                if (account.unreadCount > 0) StatusPill("${account.unreadCount} BARU", Success)
+                if (account.muted) StatusPill("BISU", Danger)
             }
             Text("${account.displayName} • ${account.emailMasked}", color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("Grup ${account.groupName ?: "-"} • ${sessionLabel(account.sessionStatus)}", color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("Terakhir aktif ${account.lastActive?.let { formatTime(it) } ?: "-"}", color = TextMuted.copy(alpha = 0.78f), style = MaterialTheme.typography.bodyMedium)
+            Text("Balasan hari ini ${account.repliesToday} • Belum dibaca ${account.unreadCount}", color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("Terakhir dibuka ${account.lastOpened?.let { formatTime(it) } ?: account.lastActive?.let { formatTime(it) } ?: "-"}", color = TextMuted.copy(alpha = 0.78f), style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -1112,6 +1223,8 @@ fun GroupsScreen(groups: List<AccountGroup>, onAdd: (String) -> Unit) {
 
 @Composable
 fun SecurityScreen(accounts: List<Account>, logs: List<LogEntry>, onLock: () -> Unit) {
+    val context = LocalContext.current
+    val versionName = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrDefault("tidak diketahui") }
     LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -1121,6 +1234,18 @@ fun SecurityScreen(accounts: List<Account>, logs: List<LogEntry>, onLock: () -> 
                     Text("Email lengkap dan catatan dienkripsi lokal dengan passphrase aplikasi. Password Muse tidak disimpan. Cookie sesi dikelola WebView per profil dan tidak diimpor aplikasi.", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
                     Text(if (multiProfileSupported()) "Multi-profile WebView didukung di perangkat ini." else "Multi-profile tidak didukung; Buka Muse menolak sesi bersama agar akun tidak tercampur.", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
                     NeonButton("Kunci aplikasi", modifier = Modifier.fillMaxWidth()) { onLock() }
+                }
+            }
+        }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatusPill("UPDATE", NeonOrange)
+                    Text("Versi $versionName", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                    Text("APK release ditandatangani kunci Faza X TCP yang sama, jadi update tinggal timpa dan sesi WebView tidak dihapus oleh installer. Repo masih privat, jadi cek update otomatis dari GitHub tidak diaktifkan.", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                    GlassButton("Buka GitHub repo", modifier = Modifier.fillMaxWidth()) {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/fazaroot/muse-account-manager/releases")))
+                    }
                 }
             }
         }
@@ -1140,17 +1265,19 @@ fun SecurityScreen(accounts: List<Account>, logs: List<LogEntry>, onLock: () -> 
     }
 }
 
-fun openClaude(context: Context, db: AccountDb, account: Account, after: () -> Unit) {
+fun openClaude(context: Context, db: AccountDb, account: Account, reload: Boolean = false, after: () -> Unit) {
     if (!multiProfileSupported()) {
         Toast.makeText(context, "WebView perangkat ini tidak mendukung multi-profile; sesi tidak dibuka agar akun tidak tercampur", Toast.LENGTH_LONG).show()
         return
     }
     db.setActive(account.id)
+    db.markOpened(account.id)
     db.setSession(account.id, "login_window_opened")
     val intent = Intent(context, MuseWebViewActivity::class.java).apply {
         putExtra(MuseWebViewActivity.EXTRA_PROFILE, account.profileName)
         putExtra(MuseWebViewActivity.EXTRA_LABEL, account.label)
         putExtra(MuseWebViewActivity.EXTRA_URL, MUSE_URL)
+        putExtra(MuseWebViewActivity.EXTRA_RELOAD, reload)
     }
     context.startActivity(intent)
     after()

@@ -1,20 +1,34 @@
 package com.astr.museaccountmanager
 
+import android.Manifest
+import android.app.DownloadManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -57,6 +71,118 @@ class MuseWebViewActivity : ComponentActivity() {
         const val EXTRA_PROFILE = "profile"
         const val EXTRA_LABEL = "label"
         const val EXTRA_URL = "url"
+        const val EXTRA_RELOAD = "reload"
+        private const val NOTIFICATION_CHANNEL_ID = "muse_replies"
+        private const val REPLY_OBSERVER_JS = """
+            (function(){
+              if(window.__museAccountManagerObserver) return;
+              window.__museAccountManagerObserver = true;
+              function isGenerating(){
+                var buttons = document.querySelectorAll('button');
+                for(var i=0;i<buttons.length;i++){
+                  var b = buttons[i];
+                  var label = ((b.getAttribute('aria-label') || '') + ' ' + (b.textContent || '')).toLowerCase();
+                  var visible = !!(b.offsetWidth || b.offsetHeight || b.getClientRects().length);
+                  if(visible && (label.indexOf('stop') >= 0 || label.indexOf('berhenti') >= 0 || label.indexOf('hentikan') >= 0)) return true;
+                }
+                return false;
+              }
+              var wasGenerating = false;
+              function check(){
+                var now = isGenerating();
+                if(wasGenerating && !now){
+                  try { MuseAccountManager.onReplyFinished(); } catch(e) {}
+                }
+                wasGenerating = now;
+              }
+              try { new MutationObserver(check).observe(document.documentElement, {subtree:true, childList:true, attributes:true}); } catch(e) {}
+              setInterval(check, 700);
+              check();
+            })();
+        """
+    }
+
+    private var activityResumed = true
+    private var bridgeProfileName = ""
+    private var currentWebView: WebView? = null
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private val fileChooserLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+        filePathCallback?.onReceiveValue(uris)
+        filePathCallback = null
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activityResumed = true
+    }
+
+    override fun onPause() {
+        activityResumed = false
+        super.onPause()
+    }
+
+    private fun createNotificationChannel() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(NOTIFICATION_CHANNEL_ID, "Balasan Muse", NotificationManager.IMPORTANCE_DEFAULT)
+        channel.description = "Notifikasi saat Muse selesai menjawab"
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun handleReplyFinished() {
+        val host = currentWebView?.url?.let { Uri.parse(it).host }
+        if (host != "muse.ai") return
+        val db = AccountDb(this)
+        val account = db.recordReplyFinished(bridgeProfileName, activityResumed) ?: return
+        if (!activityResumed && !account.muted) {
+            showReplyNotification(account, db.accounts().sumOf { it.unreadCount })
+        }
+    }
+
+    private fun showReplyNotification(account: Account, totalUnread: Int) {
+        val intent = Intent(this, MuseWebViewActivity::class.java).apply {
+            putExtra(EXTRA_PROFILE, account.profileName)
+            putExtra(EXTRA_LABEL, account.label)
+            putExtra(EXTRA_URL, "https://muse.ai/")
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            account.profileName.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(account.label)
+            .setContentText("Muse selesai menjawab")
+            .setNumber(totalUnread)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(account.profileName.hashCode(), notification)
+    }
+
+    private fun handleDownload(url: String, contentDisposition: String?, mimeType: String?) {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            Toast.makeText(this, "Download blob/data belum didukung", Toast.LENGTH_LONG).show()
+            return
+        }
+        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val request = DownloadManager.Request(Uri.parse(url))
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+        if (!mimeType.isNullOrBlank()) request.setMimeType(mimeType)
+        runCatching { (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request) }
+            .onSuccess { Toast.makeText(this, "Download dimulai: $fileName", Toast.LENGTH_SHORT).show() }
+            .onFailure { Toast.makeText(this, "Download gagal dimulai", Toast.LENGTH_LONG).show() }
+    }
+
+    inner class ReplyBridge {
+        @JavascriptInterface
+        fun onReplyFinished() {
+            runOnUiThread { handleReplyFinished() }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,6 +190,12 @@ class MuseWebViewActivity : ComponentActivity() {
         val profileName = intent.getStringExtra(EXTRA_PROFILE).orEmpty()
         val label = intent.getStringExtra(EXTRA_LABEL).orEmpty()
         val url = intent.getStringExtra(EXTRA_URL) ?: "https://muse.ai/"
+        val reload = intent.getBooleanExtra(EXTRA_RELOAD, false)
+        bridgeProfileName = profileName
+        createNotificationChannel()
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+        }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFFF7A18), background = Color(0xFF05060F), surface = Color(0xFF101827), onSurface = Color(0xFFF8FAFC))) {
                 Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF05060F)) {
@@ -126,6 +258,11 @@ class MuseWebViewActivity : ComponentActivity() {
                                             view.settings.setSupportMultipleWindows(true)
                                             view.settings.mediaPlaybackRequiresUserGesture = false
                                             view.settings.userAgentString = WebSettings.getDefaultUserAgent(context).replace("; wv", "")
+                                            view.addJavascriptInterface(ReplyBridge(), "MuseAccountManager")
+                                            view.setDownloadListener { downloadUrl, _, contentDisposition, mimeType, _ ->
+                                                handleDownload(downloadUrl, contentDisposition, mimeType)
+                                            }
+                                            if (reload) view.clearCache(true)
                                             CookieManager.getInstance().setAcceptCookie(true)
                                             CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
                                             view.webViewClient = object : WebViewClient() {
@@ -135,6 +272,9 @@ class MuseWebViewActivity : ComponentActivity() {
                                                 override fun onPageFinished(view: WebView?, url: String?) {
                                                     status = url?.let { Uri.parse(it).host ?: it } ?: "Selesai"
                                                     CookieManager.getInstance().flush()
+                                                    if (url?.let { Uri.parse(it).host } == "muse.ai") {
+                                                        view?.evaluateJavascript(REPLY_OBSERVER_JS, null)
+                                                    }
                                                     view?.evaluateJavascript("innerWidth+'x'+innerHeight+'|'+(document.body?document.body.innerText.length:0)+'|'+(document.body?document.body.scrollHeight:0)") { result ->
                                                         val parts = result?.trim('"')?.split('|').orEmpty()
                                                         val viewport = parts.getOrNull(0).orEmpty()
@@ -168,6 +308,22 @@ class MuseWebViewActivity : ComponentActivity() {
                                                     }
                                                     return true
                                                 }
+                                                override fun onShowFileChooser(webView: WebView?, filePathCallback: ValueCallback<Array<Uri>>?, fileChooserParams: FileChooserParams?): Boolean {
+                                                    this@MuseWebViewActivity.filePathCallback?.onReceiveValue(null)
+                                                    this@MuseWebViewActivity.filePathCallback = filePathCallback
+                                                    val intent = fileChooserParams?.createIntent()
+                                                    if (intent == null) {
+                                                        this@MuseWebViewActivity.filePathCallback = null
+                                                        return false
+                                                    }
+                                                    return try {
+                                                        fileChooserLauncher.launch(intent)
+                                                        true
+                                                    } catch (_: Exception) {
+                                                        this@MuseWebViewActivity.filePathCallback = null
+                                                        false
+                                                    }
+                                                }
                                                 override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
                                                     val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                                                     transport.webView = view
@@ -177,6 +333,7 @@ class MuseWebViewActivity : ComponentActivity() {
                                             }
                                             view.loadUrl(url)
                                             webView = view
+                                            currentWebView = view
                                         }
                                     },
                                 )

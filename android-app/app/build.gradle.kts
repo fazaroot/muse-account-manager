@@ -12,8 +12,8 @@ android {
         applicationId = "com.astr.museaccountmanager"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.4.2-webview-viewport-fix"
+        versionCode = 10
+        versionName = "0.5.0-dashboard-notifications"
     }
 
     signingConfigs {
