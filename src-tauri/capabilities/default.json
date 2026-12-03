@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/desktop-schema.json","description":"Capability for the local manager window only. Remote Muse account windows intentionally receive no Tauri IPC capability.","identifier":"default","permissions":["core:default"],"windows":["main"]}
