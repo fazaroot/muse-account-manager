@@ -46,6 +46,8 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -61,6 +63,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -71,11 +75,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
+import org.json.JSONArray
+import org.json.JSONObject
 import java.security.SecureRandom
+import java.util.UUID
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -99,6 +105,8 @@ data class Account(
 
 data class AccountGroup(val id: String, val name: String)
 data class LogEntry(val message: String, val created: Long)
+data class ChatEntry(val id: Long, val label: String, val chatId: String, val kind: String, val allowSend: Boolean, val createdAt: Long)
+data class BridgeRequest(val id: Long, val correlationId: String, val action: String, val chatRef: String, val payload: String, val status: String, val createdAt: Long)
 
 object CryptoBox {
     fun randomSalt(): ByteArray = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -129,15 +137,20 @@ object CryptoBox {
     }
 }
 
-class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-manager.db", null, 1) {
+class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-manager.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE accounts(id TEXT PRIMARY KEY,label TEXT NOT NULL UNIQUE COLLATE NOCASE,display_name TEXT NOT NULL,email_masked TEXT NOT NULL,email_cipher TEXT,group_id TEXT,notes_cipher TEXT,profile_name TEXT NOT NULL UNIQUE,session_status TEXT NOT NULL,last_active INTEGER,created INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE account_groups(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE COLLATE NOCASE)")
         db.execSQL("CREATE TABLE activity_logs(id TEXT PRIMARY KEY,account_id TEXT,message TEXT NOT NULL,created INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE chat_directory(id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT NOT NULL,chat_id TEXT NOT NULL UNIQUE,kind TEXT NOT NULL,allow_send INTEGER NOT NULL,created INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE bridge_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,correlation_id TEXT NOT NULL UNIQUE,action TEXT NOT NULL,chat_ref TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS chat_directory(id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT NOT NULL,chat_id TEXT NOT NULL UNIQUE,kind TEXT NOT NULL,allow_send INTEGER NOT NULL,created INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS bridge_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,correlation_id TEXT NOT NULL UNIQUE,action TEXT NOT NULL,chat_ref TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL)")
+    }
 
     fun setting(key: String): String? = readableDatabase.query("settings", arrayOf("value"), "key=?", arrayOf(key), null, null, null).use {
         if (it.moveToFirst()) it.getString(0) else null
@@ -237,6 +250,67 @@ class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-mana
     fun logs(): List<LogEntry> = readableDatabase.query("activity_logs", arrayOf("message", "created"), null, null, null, null, "created DESC", "80").use { cursor ->
         buildList { while (cursor.moveToNext()) add(LogEntry(cursor.getString(0), cursor.getLong(1))) }
     }
+
+    fun chats(): List<ChatEntry> = readableDatabase.query("chat_directory", arrayOf("id", "label", "chat_id", "kind", "allow_send", "created"), null, null, null, null, "created DESC").use { cursor ->
+        buildList { while (cursor.moveToNext()) add(ChatEntry(cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getString(3), cursor.getInt(4) == 1, cursor.getLong(5))) }
+    }
+
+    fun addChat(label: String, chatId: String, kind: String, allowSend: Boolean): Long {
+        val id = writableDatabase.insert("chat_directory", null, ContentValues().apply {
+            put("label", label.trim()); put("chat_id", chatId.trim()); put("kind", kind); put("allow_send", if (allowSend) 1 else 0); put("created", System.currentTimeMillis())
+        })
+        if (id > 0) log(null, "Chat directory ditambah: ${label.trim()} ($kind)")
+        return id
+    }
+
+    fun deleteChat(id: Long) {
+        writableDatabase.delete("chat_directory", "id=?", arrayOf(id.toString()))
+        log(null, "Chat directory dihapus")
+    }
+
+    fun bridgeRequests(): List<BridgeRequest> = readableDatabase.query("bridge_requests", arrayOf("id", "correlation_id", "action", "chat_ref", "payload", "status", "created"), null, null, null, null, "created DESC").use { cursor ->
+        buildList { while (cursor.moveToNext()) add(BridgeRequest(cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getString(3), cursor.getString(4), cursor.getString(5), cursor.getLong(6))) }
+    }
+
+    fun addBridgeRequest(action: String, chatRef: String, payload: String): String {
+        val correlation = UUID.randomUUID().toString()
+        writableDatabase.insert("bridge_requests", null, ContentValues().apply {
+            put("correlation_id", correlation); put("action", action); put("chat_ref", chatRef.trim()); put("payload", payload.trim()); put("status", "queued"); put("created", System.currentTimeMillis())
+        })
+        log(null, "Bridge request queued: $action -> ${chatRef.trim()}")
+        return correlation
+    }
+
+    fun deleteBridgeRequest(id: Long) {
+        writableDatabase.delete("bridge_requests", "id=?", arrayOf(id.toString()))
+        log(null, "Bridge request dihapus")
+    }
+
+    fun exportDirectoryJson(): String {
+        val array = JSONArray()
+        chats().forEach { chat ->
+            array.put(JSONObject().apply {
+                put("label", chat.label); put("chat_id", chat.chatId); put("kind", chat.kind); put("allow_send", chat.allowSend)
+            })
+        }
+        return JSONObject().apply { put("version", 1); put("chats", array) }.toString(2)
+    }
+
+    fun importDirectoryJson(text: String): Int {
+        val root = JSONObject(text)
+        val array = root.optJSONArray("chats") ?: JSONArray(text)
+        var imported = 0
+        for (i in 0 until array.length()) {
+            val item = array.getJSONObject(i)
+            val label = item.optString("label").trim()
+            val chatId = item.optString("chat_id").trim()
+            if (label.isNotEmpty() && chatId.length >= 8) {
+                if (addChat(label, chatId, item.optString("kind", "side"), item.optBoolean("allow_send", false)) > 0) imported++
+            }
+        }
+        log(null, "Registry import: $imported chat")
+        return imported
+    }
 }
 
 fun maskEmail(email: String): String {
@@ -288,6 +362,8 @@ fun App(db: AccountDb) {
     val accounts = remember(refresh) { db.accounts() }
     val groups = remember(refresh) { db.groups() }
     val logs = remember(refresh) { db.logs() }
+    val chats = remember(refresh) { db.chats() }
+    val bridgeRequests = remember(refresh) { db.bridgeRequests() }
 
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -324,7 +400,7 @@ fun App(db: AccountDb) {
             } else {
                 var tab by remember { mutableStateOf(0) }
                 Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                    AppHeader(accounts.firstOrNull { it.isActive })
+                    AppHeader(accounts.firstOrNull { it.isActive }) { tab = 6 }
                     Box(modifier = Modifier.weight(1f)) {
                         when (tab) {
                             0 -> Dashboard(accounts, groups, logs) { tab = 2 }
@@ -343,6 +419,8 @@ fun App(db: AccountDb) {
                                     .onFailure { Toast.makeText(context, it.message ?: "Gagal tambah akun", Toast.LENGTH_LONG).show() }
                             }
                             3 -> GroupsScreen(groups) { name -> db.ensureGroup(name); refresh++ }
+                            4 -> ChatScreen(db, chats, bridgeRequests) { refresh++ }
+                            5 -> McpScreen(db, chats, bridgeRequests, logs) { refresh++ }
                             else -> SecurityScreen(accounts, logs) { passphrase = null }
                         }
                     }
@@ -382,7 +460,7 @@ fun GlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
 }
 
 @Composable
-fun AppHeader(active: Account?) {
+fun AppHeader(active: Account?, onSecurity: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -396,13 +474,13 @@ fun AppHeader(active: Account?) {
             Text("Muse", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             Text(active?.let { "Aktif: ${it.label}" } ?: "Faza X TCP • Account Control Center", color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        StatusPill("LOCAL", NeonOrange)
+        Box(modifier = Modifier.clickable { onSecurity() }) { StatusPill("AMAN", NeonOrange) }
     }
 }
 
 @Composable
 fun BottomNav(selected: Int, onSelect: (Int) -> Unit) {
-    val items = listOf("Home", "Akun", "Tambah", "Grup", "Aman")
+    val items = listOf("Home", "Akun", "Tambah", "Grup", "Chat", "MCP")
     Box(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 14.dp, top = 8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Color(0xFF0D1424).copy(alpha = 0.94f)).border(1.dp, NeonOrange.copy(alpha = 0.28f), RoundedCornerShape(28.dp)).padding(6.dp),
@@ -656,6 +734,184 @@ fun AddAccountForm(onSave: (String, String, String, String, String) -> Unit) {
                     GlassTextField(group, { group = it }, "Grup opsional")
                     GlassTextField(notes, { notes = it }, "Catatan opsional")
                     NeonButton("Simpan akun", modifier = Modifier.fillMaxWidth(), enabled = label.isNotBlank()) { onSave(label, display, email, group, notes) }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(8.dp)) }
+    }
+}
+
+@Composable
+fun ChipRow(options: List<String>, selected: String, onSelect: (String) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { option ->
+            val active = option == selected
+            Box(
+                modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                    .background(if (active) Brush.linearGradient(listOf(NeonOrange, NeonAmber)) else Brush.linearGradient(listOf(Color.White.copy(alpha = 0.07f), Color.White.copy(alpha = 0.07f))))
+                    .border(1.dp, if (active) NeonOrange else Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                    .clickable { onSelect(option) }.padding(horizontal = 14.dp, vertical = 9.dp),
+            ) { Text(option, color = if (active) Color(0xFF1B0E02) else TextPrimary.copy(alpha = 0.85f), style = MaterialTheme.typography.labelLarge) }
+        }
+    }
+}
+
+@Composable
+fun ChatScreen(db: AccountDb, chats: List<ChatEntry>, bridgeRequests: List<BridgeRequest>, onChanged: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var label by remember { mutableStateOf("") }
+    var chatId by remember { mutableStateOf("") }
+    var kind by remember { mutableStateOf("side") }
+    var allowSend by remember { mutableStateOf(false) }
+    var action by remember { mutableStateOf("create") }
+    var chatRef by remember { mutableStateOf("") }
+    var payload by remember { mutableStateOf("") }
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item { Spacer(Modifier.height(4.dp)) }
+        item { SectionTitle("Chat Directory") }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatusPill("ALLOWLIST CHAT", NeonOrange)
+                    Text("Chat hanya bisa ditargetkan tooling bila masuk directory ini, sama seperti pola muse-mcp. Chat ID diambil dari Muse kamu sendiri.", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                    GlassTextField(label, { label = it }, "Label chat")
+                    GlassTextField(chatId, { chatId = it }, "Chat ID")
+                    ChipRow(listOf("main", "side", "bridge"), kind) { kind = it }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("Izinkan kirim (Link)", color = TextPrimary, style = MaterialTheme.typography.bodyLarge)
+                        Switch(checked = allowSend, onCheckedChange = { allowSend = it }, colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF1B0E02), checkedTrackColor = NeonOrange))
+                    }
+                    NeonButton("Tambah ke directory", modifier = Modifier.fillMaxWidth(), enabled = label.isNotBlank() && chatId.trim().length >= 8) {
+                        val id = db.addChat(label, chatId, kind, allowSend)
+                        if (id > 0) { label = ""; chatId = ""; Toast.makeText(context, "Chat ditambahkan", Toast.LENGTH_SHORT).show(); onChanged() }
+                        else Toast.makeText(context, "Chat ID sudah terdaftar", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+        if (chats.isEmpty()) item { EmptyGlass("Directory kosong", "Tambahkan chat ID Muse kamu agar tooling MCP punya target yang sah.") }
+        items(chats.size) { index ->
+            val chat = chats[index]
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(chat.label, color = TextPrimary, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        StatusPill(chat.kind.uppercase(), if (chat.allowSend) Success else NeonOrange)
+                    }
+                    Text(chat.chatId, color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassButton("Salin ID", modifier = Modifier.weight(1f)) { clipboard.setText(AnnotatedString(chat.chatId)); Toast.makeText(context, "Chat ID disalin", Toast.LENGTH_SHORT).show() }
+                        GlassButton("Hapus", modifier = Modifier.weight(1f)) { db.deleteChat(chat.id); onChanged() }
+                    }
+                }
+            }
+        }
+        item { SectionTitle("Bridge Queue") }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatusPill("LIFECYCLE REQUEST", NeonAmber)
+                    Text("Request create/rename/archive/delete/read masuk antrean JSON dengan correlation ID. Eksekusinya butuh bridge chat atau pairing Link SDK; aplikasi tidak berpura-pura sudah menjalankannya.", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                    ChipRow(listOf("create", "rename", "archive", "read"), action) { action = it }
+                    GlassTextField(chatRef, { chatRef = it }, "Target chat (label / ID)")
+                    GlassTextField(payload, { payload = it }, "Payload (judul baru / catatan)")
+                    NeonButton("Antrekan request", modifier = Modifier.fillMaxWidth(), enabled = chatRef.isNotBlank()) {
+                        db.addBridgeRequest(action, chatRef, payload); chatRef = ""; payload = ""; Toast.makeText(context, "Request queued", Toast.LENGTH_SHORT).show(); onChanged()
+                    }
+                }
+            }
+        }
+        items(bridgeRequests.size) { index ->
+            val request = bridgeRequests[index]
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${request.action} -> ${request.chatRef}", color = TextPrimary, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        StatusPill(request.status.uppercase(), NeonAmber)
+                    }
+                    Text("Correlation: ${request.correlationId}", color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (request.payload.isNotBlank()) Text(request.payload, color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassButton("Salin JSON", modifier = Modifier.weight(1f)) {
+                            val json = JSONObject().apply { put("correlation_id", request.correlationId); put("action", request.action); put("chat", request.chatRef); put("payload", request.payload); put("status", request.status) }.toString(2)
+                            clipboard.setText(AnnotatedString(json)); Toast.makeText(context, "JSON disalin", Toast.LENGTH_SHORT).show()
+                        }
+                        GlassButton("Hapus", modifier = Modifier.weight(1f)) { db.deleteBridgeRequest(request.id); onChanged() }
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(8.dp)) }
+    }
+}
+
+@Composable
+fun McpScreen(db: AccountDb, chats: List<ChatEntry>, bridgeRequests: List<BridgeRequest>, logs: List<LogEntry>, onChanged: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var importText by remember { mutableStateOf("") }
+    val localTools = listOf("directory_list", "directory_set", "bridge_queue_create", "bridge_request_get", "registry_export", "registry_import", "audit_log")
+    val linkTools = listOf("chat_send", "chat_ask", "chat_history", "chat_events", "voice_target")
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item { Spacer(Modifier.height(4.dp)) }
+        item { SectionTitle("MCP Control Center") }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatusPill("MODEL CONTEXT PROTOCOL", NeonOrange)
+                    Text("Tool lokal siap dipakai sekarang. Tool Link (kirim/tanya chat) aktif setelah host dipairing dengan Muse gadget Link SDK dan SDK token dari gadgets.muse.ai.", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatusPill("${chats.size} CHAT", Success)
+                        StatusPill("${bridgeRequests.count { it.status == "queued" }} QUEUED", NeonAmber)
+                        StatusPill("${logs.size} AUDIT", NeonOrange)
+                    }
+                    NeonButton("Salin config MCP", modifier = Modifier.fillMaxWidth()) {
+                        val config = JSONObject().apply {
+                            put("mcpServers", JSONObject().apply {
+                                put("muse-account-manager", JSONObject().apply {
+                                    put("command", "muse-account-mcp")
+                                    put("args", JSONArray().put("--stdio"))
+                                    put("env", JSONObject().apply { put("MUSE_MCP_DIRECTORY", "directory.json") })
+                                })
+                            })
+                        }.toString(2)
+                        clipboard.setText(AnnotatedString(config)); Toast.makeText(context, "Config MCP disalin", Toast.LENGTH_SHORT).show()
+                    }
+                    GlassButton("Salin registry JSON", modifier = Modifier.fillMaxWidth()) { clipboard.setText(AnnotatedString(db.exportDirectoryJson())); Toast.makeText(context, "Registry disalin", Toast.LENGTH_SHORT).show() }
+                }
+            }
+        }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Tool lokal", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                    localTools.forEach { tool -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(tool, color = TextMuted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f)); StatusPill("READY", Success) } }
+                    Text("Tool Link SDK", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                    linkTools.forEach { tool -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(tool, color = TextMuted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f)); StatusPill("PAIRING", NeonAmber) } }
+                }
+            }
+        }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Import registry", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                    GlassTextField(importText, { importText = it }, "Tempel registry JSON")
+                    NeonButton("Import chat", modifier = Modifier.fillMaxWidth(), enabled = importText.isNotBlank()) {
+                        runCatching { db.importDirectoryJson(importText) }
+                            .onSuccess { Toast.makeText(context, "$it chat terimport", Toast.LENGTH_SHORT).show(); importText = ""; onChanged() }
+                            .onFailure { Toast.makeText(context, "JSON tidak valid", Toast.LENGTH_LONG).show() }
+                    }
+                }
+            }
+        }
+        item { SectionTitle("Audit log") }
+        if (logs.isEmpty()) item { EmptyGlass("Belum ada audit", "Aktivitas directory, bridge, dan akun akan tercatat di sini.") }
+        items(logs.size) { index ->
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(logs[index].message, color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
+                    Text(formatTime(logs[index].created), color = TextMuted.copy(alpha = 0.78f), style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
