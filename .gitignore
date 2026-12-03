@@ -11,3 +11,9 @@ src-tauri/gen/
 .DS_Store
 
 *.tsbuildinfo
+
+# Android release signing (never commit)
+.signing/
+*.keystore
+*.jks
+*.p12
