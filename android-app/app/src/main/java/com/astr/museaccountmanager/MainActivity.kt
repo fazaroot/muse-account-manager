@@ -7,6 +7,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -78,6 +80,10 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.SecureRandom
 import java.util.UUID
 import java.text.SimpleDateFormat
@@ -199,6 +205,35 @@ class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-mana
     fun setActive(id: String?) {
         if (id == null) writableDatabase.delete("settings", "key=?", arrayOf("active_account_id")) else setSetting("active_account_id", id)
     }
+
+    fun gatewayBaseUrl(): String = setting("gateway_base_url") ?: "http://127.0.0.1:18787/v1"
+
+    fun gatewayModelFor(accountId: String?): String =
+        (accountId?.let { setting("gateway_model_for_$it") } ?: setting("gateway_model") ?: "faza-chat")
+
+    fun saveGatewayConfig(baseUrl: String, accountId: String?, model: String, apiKey: String, passphrase: String) {
+        setSetting("gateway_base_url", baseUrl.trim().trimEnd('/'))
+        setSetting("gateway_model", model.trim().ifEmpty { "faza-chat" })
+        if (accountId != null) setSetting("gateway_model_for_$accountId", model.trim().ifEmpty { "faza-chat" })
+        if (apiKey.isNotBlank()) {
+            val salt = CryptoBox.decode(requireNotNull(setting("vault_salt")))
+            setSetting("gateway_api_key_cipher", CryptoBox.encrypt(passphrase, salt, apiKey.trim()))
+        }
+        log(accountId, "Faza Gateway config disimpan")
+    }
+
+    fun clearGatewayApiKey() {
+        writableDatabase.delete("settings", "key=?", arrayOf("gateway_api_key_cipher"))
+        log(null, "API key Faza Gateway dihapus")
+    }
+
+    fun gatewayApiKey(passphrase: String): String? {
+        val cipher = setting("gateway_api_key_cipher") ?: return null
+        val salt = setting("vault_salt")?.let { CryptoBox.decode(it) } ?: return null
+        return runCatching { CryptoBox.decrypt(passphrase, salt, cipher) }.getOrNull()
+    }
+
+    fun hasGatewayApiKey(): Boolean = setting("gateway_api_key_cipher") != null
 
     fun groups(): List<AccountGroup> = readableDatabase.query("account_groups", arrayOf("id", "name"), null, null, null, null, "name COLLATE NOCASE").use { cursor ->
         buildList { while (cursor.moveToNext()) add(AccountGroup(cursor.getString(0), cursor.getString(1))) }
@@ -527,7 +562,7 @@ fun App(db: AccountDb) {
             } else {
                 var tab by remember { mutableStateOf(0) }
                 Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                    AppHeader(accounts.firstOrNull { it.isActive }) { tab = 6 }
+                    AppHeader(accounts.firstOrNull { it.isActive }) { tab = 7 }
                     Box(modifier = Modifier.weight(1f)) {
                         when (tab) {
                             0 -> Dashboard(
@@ -558,6 +593,7 @@ fun App(db: AccountDb) {
                             3 -> GroupsScreen(groups) { name -> db.ensureGroup(name); refresh++ }
                             4 -> ChatScreen(db, chats, bridgeRequests) { refresh++ }
                             5 -> McpScreen(db, accounts, chats, bridgeRequests, jobs, apiKeys, connectedApps, logs, onOpenAccount = { account -> openClaude(context, db, account) { refresh++ } }) { refresh++ }
+                            6 -> GatewayScreen(db, accounts, requireNotNull(passphrase)) { refresh++ }
                             else -> SecurityScreen(accounts, logs) { passphrase = null }
                         }
                     }
@@ -617,7 +653,7 @@ fun AppHeader(active: Account?, onSecurity: () -> Unit) {
 
 @Composable
 fun BottomNav(selected: Int, unreadCount: Int, onSelect: (Int) -> Unit) {
-    val items = listOf("Home", "Akun", "Tambah", "Grup", "Chat", "MCP")
+    val items = listOf("Home", "Akun", "Tambah", "Grup", "Chat", "MCP", "Gate")
     Box(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 14.dp, top = 8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Color(0xFF0D1424).copy(alpha = 0.94f)).border(1.dp, NeonOrange.copy(alpha = 0.28f), RoundedCornerShape(28.dp)).padding(6.dp),
@@ -1191,6 +1227,255 @@ fun McpScreen(db: AccountDb, accounts: List<Account>, chats: List<ChatEntry>, br
         }
         item { Spacer(Modifier.height(8.dp)) }
     }
+}
+
+@Composable
+fun GatewayScreen(db: AccountDb, accounts: List<Account>, passphrase: String, onChanged: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val activeAccount = accounts.firstOrNull { it.isActive } ?: accounts.firstOrNull()
+    var selectedAccountId by remember(accounts) { mutableStateOf(activeAccount?.id) }
+    val selectedAccount = accounts.firstOrNull { it.id == selectedAccountId } ?: activeAccount
+    var baseUrl by remember { mutableStateOf(db.gatewayBaseUrl()) }
+    var model by remember(selectedAccount?.id) { mutableStateOf(db.gatewayModelFor(selectedAccount?.id)) }
+    var apiKey by remember { mutableStateOf("") }
+    var prompt by remember { mutableStateOf("Halo, balas satu kalimat singkat.") }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("Belum dites") }
+    var output by remember { mutableStateOf("") }
+    var modelsText by remember { mutableStateOf("") }
+
+    fun runGateway(label: String, block: () -> String) {
+        if (busy) return
+        busy = true
+        status = "$label berjalan..."
+        Thread {
+            val result = runCatching(block)
+            Handler(Looper.getMainLooper()).post {
+                busy = false
+                result.onSuccess { text ->
+                    status = "$label berhasil"
+                    output = text
+                    db.log(selectedAccount?.id, "Faza Gateway $label berhasil")
+                }.onFailure { err ->
+                    status = "$label gagal"
+                    output = err.message ?: "Request gagal"
+                    db.log(selectedAccount?.id, "Faza Gateway $label gagal")
+                }
+                onChanged()
+            }
+        }.start()
+    }
+
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item { Spacer(Modifier.height(4.dp)) }
+        item { SectionTitle("Faza Gateway") }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatusPill("OPENAI-COMPATIBLE LINK", NeonOrange)
+                    Text("Hubungkan Muse Account Manager ke Faza Gateway. Gateway memakai provider API resmi; sesi Muse tetap terpisah di WebView resmi dan tidak dijadikan API.", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatusPill(selectedAccount?.label ?: "TANPA AKUN", Success)
+                        StatusPill(if (db.hasGatewayApiKey()) "KEY TERSIMPAN" else "KEY BELUM ADA", if (db.hasGatewayApiKey()) Success else NeonAmber)
+                        StatusPill(if (busy) "BUSY" else "SIAP", if (busy) NeonAmber else Success)
+                    }
+                    if (accounts.isNotEmpty()) {
+                        Text("Profil Muse untuk mapping model", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                        ChipRow(accounts.map { it.label }, selectedAccount?.label ?: "") { label ->
+                            selectedAccountId = accounts.firstOrNull { it.label == label }?.id
+                        }
+                    } else {
+                        Text("Buat akun Muse dulu bila ingin mapping model per profil. Tes gateway tetap bisa memakai model default.", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    GlassTextField(baseUrl, { baseUrl = it }, "Base URL gateway")
+                    GlassTextField(model, { model = it }, "Model gateway")
+                    GlassTextField(apiKey, { apiKey = it }, if (db.hasGatewayApiKey()) "API key baru (kosongkan bila tetap)" else "API key gateway", password = true)
+                    NeonButton("Simpan koneksi", modifier = Modifier.fillMaxWidth(), enabled = baseUrl.isNotBlank() && model.isNotBlank()) {
+                        db.saveGatewayConfig(baseUrl, selectedAccount?.id, model, apiKey, passphrase)
+                        apiKey = ""
+                        Toast.makeText(context, "Koneksi gateway disimpan", Toast.LENGTH_SHORT).show()
+                        onChanged()
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassButton("Hapus key", modifier = Modifier.weight(1f)) { db.clearGatewayApiKey(); Toast.makeText(context, "Key gateway dihapus", Toast.LENGTH_SHORT).show(); onChanged() }
+                        GlassButton("Salin base URL", modifier = Modifier.weight(1f)) { clipboard.setText(AnnotatedString(baseUrl)); Toast.makeText(context, "Base URL disalin", Toast.LENGTH_SHORT).show() }
+                    }
+                    Text("HTTP hanya diizinkan untuk localhost/127.0.0.1. Untuk LAN/VPS pakai HTTPS atau tunnel aman.", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Tes koneksi", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                    Text(status, color = NeonAmber, style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassButton("Health", modifier = Modifier.weight(1f)) {
+                            runGateway("Health") { gatewayHealth(baseUrl) }
+                        }
+                        GlassButton("Models", modifier = Modifier.weight(1f)) {
+                            runGateway("Models") {
+                                val text = gatewayModels(baseUrl, db.gatewayApiKey(passphrase))
+                                modelsText = text
+                                text
+                            }
+                        }
+                    }
+                    GlassTextField(prompt, { prompt = it }, "Prompt tes chat")
+                    NeonButton("Tes chat", modifier = Modifier.fillMaxWidth(), enabled = !busy && prompt.isNotBlank()) {
+                        runGateway("Chat") {
+                            gatewayChat(baseUrl, db.gatewayApiKey(passphrase), model, selectedAccount?.label ?: "Muse Account Manager", prompt)
+                        }
+                    }
+                    GlassButton("Tes tool call", modifier = Modifier.fillMaxWidth()) {
+                        runGateway("Tool call") {
+                            gatewayToolCallTest(baseUrl, db.gatewayApiKey(passphrase), model, selectedAccount?.label ?: "Muse Account Manager")
+                        }
+                    }
+                }
+            }
+        }
+        if (modelsText.isNotBlank()) item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Model tersedia", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                    Text(modelsText, color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+        if (output.isNotBlank()) item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Output terakhir", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                    Text(output, color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                    GlassButton("Salin output", modifier = Modifier.fillMaxWidth()) { clipboard.setText(AnnotatedString(output)); Toast.makeText(context, "Output disalin", Toast.LENGTH_SHORT).show() }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(8.dp)) }
+    }
+}
+
+private fun gatewayRoot(baseUrl: String): String {
+    val clean = baseUrl.trim().trimEnd('/')
+    return if (clean.endsWith("/v1")) clean.removeSuffix("/v1") else clean
+}
+
+private fun gatewayApiBase(baseUrl: String): String {
+    val clean = baseUrl.trim().trimEnd('/')
+    return if (clean.endsWith("/v1")) clean else "$clean/v1"
+}
+
+private fun gatewayHealth(baseUrl: String): String {
+    val body = httpRequest("GET", gatewayRoot(baseUrl) + "/health", null, null)
+    val json = JSONObject(body)
+    return "status=${json.optString("status", "unknown")} providers=${json.optInt("providers", 0)} models=${json.optInt("models", 0)}"
+}
+
+private fun gatewayModels(baseUrl: String, apiKey: String?): String {
+    val body = httpRequest("GET", gatewayApiBase(baseUrl) + "/models", apiKey, null)
+    val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
+    if (data.length() == 0) return "Tidak ada model terdaftar"
+    return buildList {
+        for (i in 0 until data.length()) {
+            val item = data.getJSONObject(i)
+            add("${item.optString("id")} (${item.optString("tool_mode", "native")})")
+        }
+    }.joinToString("\n")
+}
+
+private fun gatewayChat(baseUrl: String, apiKey: String?, model: String, profileLabel: String, prompt: String): String {
+    val payload = JSONObject().apply {
+        put("model", model)
+        put("messages", JSONArray().apply {
+            put(JSONObject().apply {
+                put("role", "system")
+                put("content", "You are connected through Faza Gateway from Muse Account Manager profile $profileLabel. Answer briefly.")
+            })
+            put(JSONObject().apply {
+                put("role", "user")
+                put("content", prompt)
+            })
+        })
+    }
+    val body = httpRequest("POST", gatewayApiBase(baseUrl) + "/chat/completions", apiKey, payload.toString())
+    return extractChatOutput(body)
+}
+
+private fun gatewayToolCallTest(baseUrl: String, apiKey: String?, model: String, profileLabel: String): String {
+    val payload = JSONObject().apply {
+        put("model", model)
+        put("messages", JSONArray().apply {
+            put(JSONObject().apply {
+                put("role", "system")
+                put("content", "You are connected through Faza Gateway from Muse Account Manager profile $profileLabel.")
+            })
+            put(JSONObject().apply {
+                put("role", "user")
+                put("content", "Gunakan tool read_file untuk membaca README.md")
+            })
+        })
+        put("tools", JSONArray().apply {
+            put(JSONObject().apply {
+                put("type", "function")
+                put("function", JSONObject().apply {
+                    put("name", "read_file")
+                    put("description", "Read a local file by path")
+                    put("parameters", JSONObject().apply {
+                        put("type", "object")
+                        put("properties", JSONObject().apply {
+                            put("path", JSONObject().apply { put("type", "string") })
+                        })
+                        put("required", JSONArray().put("path"))
+                    })
+                })
+            })
+        })
+    }
+    val body = httpRequest("POST", gatewayApiBase(baseUrl) + "/chat/completions", apiKey, payload.toString())
+    return extractChatOutput(body)
+}
+
+private fun extractChatOutput(body: String): String {
+    val root = JSONObject(body)
+    val choice = root.optJSONArray("choices")?.optJSONObject(0) ?: return body.take(1200)
+    val message = choice.optJSONObject("message") ?: return body.take(1200)
+    val calls = message.optJSONArray("tool_calls")
+    if (calls != null && calls.length() > 0) {
+        return buildList {
+            add("finish_reason=${choice.optString("finish_reason", "tool_calls")}")
+            for (i in 0 until calls.length()) {
+                val fn = calls.getJSONObject(i).optJSONObject("function")
+                add("tool=${fn?.optString("name")} arguments=${fn?.optString("arguments")}")
+            }
+        }.joinToString("\n")
+    }
+    val content = message.optString("content", "")
+    return content.ifBlank { body.take(1200) }
+}
+
+private fun httpRequest(method: String, urlText: String, apiKey: String?, body: String?): String {
+    val connection = (URL(urlText).openConnection() as HttpURLConnection).apply {
+        requestMethod = method
+        connectTimeout = 15000
+        readTimeout = 60000
+        setRequestProperty("Accept", "application/json")
+        if (!apiKey.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $apiKey")
+        if (body != null) {
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+        }
+    }
+    if (body != null) {
+        connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+    }
+    val code = connection.responseCode
+    val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+    val text = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { reader -> reader.readText() } } ?: ""
+    connection.disconnect()
+    if (code !in 200..299) error("HTTP $code: ${text.take(500)}")
+    return text
 }
 
 @Composable
