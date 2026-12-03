@@ -21,7 +21,6 @@
         <activity
             android:name=".MuseWebViewActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
-            android:exported="false"
-            android:process=":musewebview" />
+            android:exported="false" />
     </application>
 </manifest>

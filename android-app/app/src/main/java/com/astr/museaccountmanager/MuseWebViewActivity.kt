@@ -4,7 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Message
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -121,6 +123,17 @@ class MuseWebViewActivity : ComponentActivity() {
                                                 override fun onPageFinished(view: WebView?, url: String?) {
                                                     status = url?.let { Uri.parse(it).host ?: it } ?: "Selesai"
                                                     CookieManager.getInstance().flush()
+                                                    view?.evaluateJavascript("(document.body?document.body.innerText.length:0)") { result ->
+                                                        val length = result?.toIntOrNull() ?: 0
+                                                        if (length < 5) {
+                                                            val webViewVersion = WebViewCompat.getCurrentWebViewPackage(context)?.versionName ?: "tidak diketahui"
+                                                            errorText = "Halaman selesai dimuat tapi kosong (teks $length karakter). WebView versi $webViewVersion. Coba muat ulang; bila tetap kosong, WebView perangkat menolak merender muse.ai."
+                                                        }
+                                                    }
+                                                }
+                                                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                                    errorText = "Renderer WebView berhenti (crash=${detail?.didCrash()}). Muat ulang halaman."
+                                                    return true
                                                 }
                                                 override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                                                     if (request?.isForMainFrame == true) {
@@ -131,6 +144,12 @@ class MuseWebViewActivity : ComponentActivity() {
                                             view.webChromeClient = object : WebChromeClient() {
                                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                                     progress = newProgress
+                                                }
+                                                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                                    if (consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                                        status = "JS error: ${consoleMessage.message()}"
+                                                    }
+                                                    return true
                                                 }
                                                 override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
                                                     val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
