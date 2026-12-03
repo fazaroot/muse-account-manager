@@ -88,7 +88,7 @@ Workflow `.github/workflows/build.yml` menjalankan:
 2. `npm run build`
 3. `cargo test -p muse-account-core`
 4. `npm run tauri build` untuk Ubuntu, Windows, dan macOS
-5. Upload artifact bundle dari `src-tauri/target/release/bundle/**`
+5. Upload artifact bundle dari `target/release/bundle/**`
 
 ## Status verifikasi
 
