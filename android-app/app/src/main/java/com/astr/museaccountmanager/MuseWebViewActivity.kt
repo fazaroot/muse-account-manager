@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Message
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
@@ -107,9 +108,20 @@ class MuseWebViewActivity : ComponentActivity() {
                                         ProfileStore.getInstance().getOrCreateProfile(profileName)
                                         WebView(context).also { view ->
                                             WebViewCompat.setProfile(view, profileName)
+                                            view.layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                            )
                                             view.settings.javaScriptEnabled = true
                                             view.settings.domStorageEnabled = true
                                             view.settings.loadsImagesAutomatically = true
+                                            view.settings.useWideViewPort = true
+                                            view.settings.loadWithOverviewMode = true
+                                            view.settings.setSupportZoom(true)
+                                            view.settings.builtInZoomControls = true
+                                            view.settings.displayZoomControls = false
+                                            view.settings.textZoom = 100
+                                            view.settings.cacheMode = WebSettings.LOAD_DEFAULT
                                             view.settings.javaScriptCanOpenWindowsAutomatically = true
                                             view.settings.setSupportMultipleWindows(true)
                                             view.settings.mediaPlaybackRequiresUserGesture = false
@@ -123,11 +135,16 @@ class MuseWebViewActivity : ComponentActivity() {
                                                 override fun onPageFinished(view: WebView?, url: String?) {
                                                     status = url?.let { Uri.parse(it).host ?: it } ?: "Selesai"
                                                     CookieManager.getInstance().flush()
-                                                    view?.evaluateJavascript("(document.body?document.body.innerText.length:0)") { result ->
-                                                        val length = result?.toIntOrNull() ?: 0
-                                                        if (length < 5) {
+                                                    view?.evaluateJavascript("innerWidth+'x'+innerHeight+'|'+(document.body?document.body.innerText.length:0)+'|'+(document.body?document.body.scrollHeight:0)") { result ->
+                                                        val parts = result?.trim('"')?.split('|').orEmpty()
+                                                        val viewport = parts.getOrNull(0).orEmpty()
+                                                        val length = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                                                        val scrollHeight = parts.getOrNull(2)?.toIntOrNull() ?: 0
+                                                        val host = url?.let { Uri.parse(it).host ?: it } ?: "Selesai"
+                                                        status = "$host • $viewport"
+                                                        if (length < 5 || scrollHeight == 0 || viewport.endsWith("x0")) {
                                                             val webViewVersion = WebViewCompat.getCurrentWebViewPackage(context)?.versionName ?: "tidak diketahui"
-                                                            errorText = "Halaman selesai dimuat tapi kosong (teks $length karakter). WebView versi $webViewVersion. Coba muat ulang; bila tetap kosong, WebView perangkat menolak merender muse.ai."
+                                                            errorText = "Halaman selesai dimuat tapi kosong (teks $length karakter, viewport $viewport, tinggi konten $scrollHeight). WebView versi $webViewVersion. Coba muat ulang; bila tetap kosong, WebView perangkat menolak merender muse.ai."
                                                         }
                                                     }
                                                 }
