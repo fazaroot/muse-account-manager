@@ -829,6 +829,7 @@ fun DashboardAccountCard(account: Account, onOpen: (Account) -> Unit, onReload: 
     }
 }
 
+@Composable
 fun AccountList(accounts: List<Account>, onAddAccount: () -> Unit, onOpen: (Account) -> Unit, onReload: (Account) -> Unit, onToggleMute: (Account) -> Unit, onConfirm: (Account) -> Unit, onActive: (Account) -> Unit, onRemoveSession: (Account) -> Unit, onDelete: (Account) -> Unit) {
     LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { Spacer(Modifier.height(4.dp)) }
