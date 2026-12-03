@@ -10,7 +10,10 @@ import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,22 +21,31 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -41,11 +53,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import java.security.SecureRandom
@@ -236,11 +257,29 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val NeonOrange = Color(0xFFFF7A18)
+private val NeonAmber = Color(0xFFFFB020)
+private val DeepBg = Color(0xFF05060F)
+private val Panel = Color(0xFF101827)
+private val TextPrimary = Color(0xFFF8FAFC)
+private val TextMuted = Color(0xFFA7B0C0)
+private val Danger = Color(0xFFFF5C6C)
+private val Success = Color(0xFF34D399)
+
+private val AppTypography = Typography(
+    headlineLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.ExtraBold, fontSize = 32.sp, letterSpacing = (-0.6).sp),
+    headlineMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, letterSpacing = (-0.4).sp),
+    titleLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 21.sp, letterSpacing = (-0.2).sp),
+    titleMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 16.sp),
+    bodyLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 15.sp, lineHeight = 22.sp),
+    bodyMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 14.sp, lineHeight = 20.sp),
+    labelLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 0.4.sp),
+    labelSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 0.8.sp),
+)
+
 @Composable
 fun App(db: AccountDb) {
     val context = LocalContext.current
-    val dark = isSystemInDarkTheme()
     var passphrase by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableStateOf(0) }
     val vaultSalt = remember(refresh) { db.setting("vault_salt") }
@@ -248,8 +287,21 @@ fun App(db: AccountDb) {
     val groups = remember(refresh) { db.groups() }
     val logs = remember(refresh) { db.logs() }
 
-    MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
-        Surface(modifier = Modifier.fillMaxSize()) {
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = NeonOrange,
+            onPrimary = Color(0xFF1B0E02),
+            secondary = NeonAmber,
+            background = DeepBg,
+            surface = Panel,
+            onBackground = TextPrimary,
+            onSurface = TextPrimary,
+            surfaceVariant = Color(0xFF1B2436),
+            outline = Color.White.copy(alpha = 0.16f),
+        ),
+        typography = AppTypography,
+    ) {
+        NeonBackground {
             if (passphrase == null) {
                 LockScreen(
                     hasVault = vaultSalt != null,
@@ -269,12 +321,9 @@ fun App(db: AccountDb) {
                 )
             } else {
                 var tab by remember { mutableStateOf(0) }
-                val tabs = listOf("Dashboard", "Akun", "Tambah", "Grup", "Keamanan")
-                Scaffold(topBar = { TopAppBar(title = { Text("Muse Account Manager") }) }) { padding ->
-                    Column(modifier = Modifier.padding(padding).fillMaxSize()) {
-                        TabRow(selectedTabIndex = tab) {
-                            tabs.forEachIndexed { index, title -> Tab(selected = tab == index, onClick = { tab = index }, text = { Text(title) }) }
-                        }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    AppHeader(accounts.firstOrNull { it.isActive })
+                    Box(modifier = Modifier.weight(1f)) {
                         when (tab) {
                             0 -> Dashboard(accounts, groups, logs)
                             1 -> AccountList(
@@ -294,10 +343,132 @@ fun App(db: AccountDb) {
                             else -> SecurityScreen(accounts, logs) { passphrase = null }
                         }
                     }
+                    BottomNav(tab) { tab = it }
                 }
             }
         }
     }
+}
+
+@Composable
+fun NeonBackground(content: @Composable () -> Unit) {
+    Box(
+        modifier = Modifier.fillMaxSize().background(
+            Brush.verticalGradient(listOf(Color(0xFF05060F), Color(0xFF0B1020), Color(0xFF170B12))),
+        ),
+    ) {
+        Box(modifier = Modifier.offset(x = (-90).dp, y = (-130).dp).size(280.dp).clip(CircleShape).background(NeonOrange.copy(alpha = 0.18f)))
+        Box(modifier = Modifier.align(Alignment.TopEnd).offset(x = 90.dp, y = 30.dp).size(240.dp).clip(CircleShape).background(Color(0xFF7C3AED).copy(alpha = 0.16f)))
+        Box(modifier = Modifier.align(Alignment.BottomStart).offset(x = (-70).dp, y = 90.dp).size(220.dp).clip(CircleShape).background(NeonAmber.copy(alpha = 0.10f)))
+        content()
+    }
+}
+
+@Composable
+fun GlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(28.dp)
+    Box(
+        modifier = modifier
+            .shadow(20.dp, shape, clip = false)
+            .clip(shape)
+            .background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.105f), Color.White.copy(alpha = 0.045f))))
+            .border(1.dp, Brush.linearGradient(listOf(NeonOrange.copy(alpha = 0.48f), Color.White.copy(alpha = 0.14f), NeonAmber.copy(alpha = 0.22f))), shape)
+            .padding(18.dp),
+    ) { content() }
+}
+
+@Composable
+fun AppHeader(active: Account?) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(
+            modifier = Modifier.size(54.dp).clip(RoundedCornerShape(18.dp)).background(Brush.linearGradient(listOf(NeonOrange, NeonAmber))),
+            contentAlignment = Alignment.Center,
+        ) { Text("M", color = Color(0xFF1B0E02), fontWeight = FontWeight.ExtraBold, fontSize = 28.sp) }
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Muse", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+            Text(active?.let { "Aktif: ${it.label}" } ?: "Account Control Center", color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        StatusPill("LOCAL", NeonOrange)
+    }
+}
+
+@Composable
+fun BottomNav(selected: Int, onSelect: (Int) -> Unit) {
+    val items = listOf("Home", "Akun", "Tambah", "Grup", "Aman")
+    Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = 8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Color.White.copy(alpha = 0.07f)).border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)).padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            items.forEachIndexed { index, label ->
+                val active = selected == index
+                Box(
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(22.dp))
+                        .background(if (active) Brush.linearGradient(listOf(NeonOrange, NeonAmber)) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
+                        .clickable { onSelect(index) }.padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, color = if (active) Color(0xFF1B0E02) else TextMuted, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StatusPill(text: String, color: Color) {
+    Box(
+        modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(color.copy(alpha = 0.16f)).border(1.dp, color.copy(alpha = 0.38f), RoundedCornerShape(999.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
+    ) { Text(text, color = color, style = MaterialTheme.typography.labelSmall) }
+}
+
+@Composable
+fun NeonButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(52.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = NeonOrange, contentColor = Color(0xFF1B0E02), disabledContainerColor = Color.White.copy(alpha = 0.12f), disabledContentColor = TextMuted),
+    ) { Text(text, style = MaterialTheme.typography.labelLarge) }
+}
+
+@Composable
+fun GlassButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = modifier.height(52.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.09f), contentColor = TextPrimary),
+    ) { Text(text, style = MaterialTheme.typography.labelLarge) }
+}
+
+@Composable
+fun GlassTextField(value: String, onValueChange: (String) -> Unit, label: String, modifier: Modifier = Modifier, password: Boolean = false) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        textStyle = TextStyle(color = TextPrimary, fontFamily = FontFamily.SansSerif, fontSize = 15.sp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = NeonOrange,
+            unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
+            focusedContainerColor = Color.White.copy(alpha = 0.075f),
+            unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
+            cursorColor = NeonOrange,
+            focusedLabelColor = NeonAmber,
+            unfocusedLabelColor = TextMuted,
+            focusedTextColor = TextPrimary,
+            unfocusedTextColor = TextPrimary,
+        ),
+    )
 }
 
 @Composable
@@ -305,79 +476,157 @@ fun LockScreen(hasVault: Boolean, onSetup: (String) -> Unit, onUnlock: (String) 
     var pass by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     val context = LocalContext.current
-    Column(modifier = Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
-        Text("Muse Account Manager", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        Text(if (hasVault) "Masukkan passphrase aplikasi untuk membuka data lokal." else "Buat passphrase aplikasi. Passphrase ini bukan password Muse dan tidak dikirim ke mana pun.")
-        Spacer(Modifier.height(16.dp))
-        OutlinedTextField(pass, { pass = it }, label = { Text("Passphrase aplikasi") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-        if (!hasVault) {
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(confirm, { confirm = it }, label = { Text("Ulangi passphrase") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+    Box(modifier = Modifier.fillMaxSize().padding(22.dp), contentAlignment = Alignment.Center) {
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Box(
+                    modifier = Modifier.size(64.dp).clip(RoundedCornerShape(22.dp)).background(Brush.linearGradient(listOf(NeonOrange, NeonAmber))),
+                    contentAlignment = Alignment.Center,
+                ) { Text("M", color = Color(0xFF1B0E02), fontWeight = FontWeight.ExtraBold, fontSize = 34.sp) }
+                Text("Muse Account Manager", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+                Text(
+                    if (hasVault) "Masukkan passphrase aplikasi untuk membuka vault lokal." else "Buat passphrase aplikasi. Ini bukan password Muse dan tidak dikirim ke mana pun.",
+                    color = TextMuted,
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                GlassTextField(pass, { pass = it }, "Passphrase aplikasi", password = true)
+                if (!hasVault) GlassTextField(confirm, { confirm = it }, "Ulangi passphrase", password = true)
+                NeonButton(if (hasVault) "Buka Control Center" else "Buat Vault Lokal", modifier = Modifier.fillMaxWidth()) {
+                    if (pass.length < 8) Toast.makeText(context, "Minimal 8 karakter", Toast.LENGTH_SHORT).show()
+                    else if (!hasVault && pass != confirm) Toast.makeText(context, "Passphrase tidak sama", Toast.LENGTH_SHORT).show()
+                    else if (hasVault) onUnlock(pass) else onSetup(pass)
+                }
+            }
         }
-        Spacer(Modifier.height(16.dp))
-        Button(
-            onClick = {
-                if (pass.length < 8) Toast.makeText(context, "Minimal 8 karakter", Toast.LENGTH_SHORT).show()
-                else if (!hasVault && pass != confirm) Toast.makeText(context, "Passphrase tidak sama", Toast.LENGTH_SHORT).show()
-                else if (hasVault) onUnlock(pass) else onSetup(pass)
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (hasVault) "Buka" else "Buat vault lokal") }
     }
 }
 
 @Composable
 fun Dashboard(accounts: List<Account>, groups: List<AccountGroup>, logs: List<LogEntry>) {
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val active = accounts.firstOrNull { it.isActive }
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
-            Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("Ringkasan", fontWeight = FontWeight.Bold)
-                    Text("${accounts.size} akun • ${groups.size} grup")
-                    Text("WebView multi-profile: ${if (multiProfileSupported()) "didukung" else "tidak didukung di WebView perangkat ini"}")
-                    Text("Login dilakukan sendiri di muse.ai resmi. Aplikasi tidak menyimpan password Muse dan tidak mengimpor cookie.")
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    StatusPill("CONTROL CENTER", NeonOrange)
+                    Text(active?.label ?: "Belum ada akun aktif", style = MaterialTheme.typography.headlineLarge, color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("Kelola profil Muse lokal dengan sesi WebView terpisah per akun. Login tetap dilakukan sendiri di muse.ai resmi.", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StatGlass("Akun", accounts.size.toString(), Modifier.weight(1f))
+                        StatGlass("Grup", groups.size.toString(), Modifier.weight(1f))
+                        StatGlass("Profil", if (multiProfileSupported()) "ON" else "OFF", Modifier.weight(1f))
+                    }
                 }
             }
         }
-        if (accounts.isEmpty()) item { Text("Belum ada akun. Tambahkan akun dari tab Tambah.") }
-        items(accounts) { account -> AccountCard(account) }
-        item { Text("Log terakhir", fontWeight = FontWeight.Bold) }
-        items(logs.take(8)) { log -> Text("${formatTime(log.created)} • ${log.message}") }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(if (multiProfileSupported()) Success else Danger))
+                    Column {
+                        Text(if (multiProfileSupported()) "WebView multi-profile didukung" else "WebView multi-profile tidak didukung", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                        Text(if (multiProfileSupported()) "Setiap akun memakai profil WebView sendiri." else "Tombol Buka Muse menolak sesi bersama agar akun tidak tercampur.", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+        item { SectionTitle("Akun terbaru") }
+        if (accounts.isEmpty()) item { EmptyGlass("Belum ada akun", "Tambahkan akun dari menu Tambah, lalu login di jendela Muse resmi.") }
+        items(accounts.take(5)) { account -> AccountSummaryCard(account) }
+        item { SectionTitle("Aktivitas terakhir") }
+        if (logs.isEmpty()) item { EmptyGlass("Belum ada aktivitas", "Log lokal akan muncul setelah akun ditambah atau sesi dibuka.") }
+        items(logs.take(8)) { log -> LogGlass(log) }
+        item { Spacer(Modifier.height(8.dp)) }
+    }
+}
+
+@Composable
+fun StatGlass(label: String, value: String, modifier: Modifier = Modifier) {
+    Box(modifier = modifier.clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = 0.07f)).border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp)).padding(12.dp)) {
+        Column {
+            Text(value, color = NeonAmber, style = MaterialTheme.typography.titleLarge)
+            Text(label, color = TextMuted, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
+fun SectionTitle(text: String) {
+    Text(text, color = TextPrimary, style = MaterialTheme.typography.titleLarge)
+}
+
+@Composable
+fun EmptyGlass(title: String, body: String) {
+    GlassCard(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+            Text(body, color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+fun LogGlass(log: LogEntry) {
+    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = 0.055f)).border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(18.dp)).padding(12.dp)) {
+        Text("${formatTime(log.created)} • ${log.message}", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
 @Composable
 fun AccountList(accounts: List<Account>, onOpen: (Account) -> Unit, onConfirm: (Account) -> Unit, onActive: (Account) -> Unit, onRemoveSession: (Account) -> Unit, onDelete: (Account) -> Unit) {
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (accounts.isEmpty()) item { Text("Belum ada akun.") }
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item { SectionTitle("Semua akun") }
+        if (accounts.isEmpty()) item { EmptyGlass("Belum ada akun", "Buat profil lokal pertama dari menu Tambah.") }
         items(accounts) { account ->
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     AccountCard(account)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onOpen(account) }) { Text("Buka Muse") }
-                        OutlinedButton(onClick = { onConfirm(account) }) { Text("Sudah login") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        NeonButton("Buka Muse", modifier = Modifier.weight(1f)) { onOpen(account) }
+                        GlassButton("Sudah login", modifier = Modifier.weight(1f)) { onConfirm(account) }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { onActive(account) }) { Text("Aktifkan") }
-                        OutlinedButton(onClick = { onRemoveSession(account) }) { Text("Hapus sesi") }
-                        OutlinedButton(onClick = { onDelete(account) }) { Text("Hapus") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { onActive(account) }) { Text("Aktifkan", color = NeonAmber) }
+                        TextButton(onClick = { onRemoveSession(account) }) { Text("Hapus sesi", color = TextMuted) }
+                        TextButton(onClick = { onDelete(account) }) { Text("Hapus", color = Danger) }
                     }
                 }
             }
         }
+        item { Spacer(Modifier.height(8.dp)) }
     }
 }
 
 @Composable
+fun AccountSummaryCard(account: Account) {
+    GlassCard(modifier = Modifier.fillMaxWidth()) { AccountCard(account) }
+}
+
+@Composable
 fun AccountCard(account: Account) {
-    Column {
-        Text(account.label + if (account.isActive) " • aktif" else "", fontWeight = FontWeight.Bold)
-        Text("${account.displayName} • ${account.emailMasked}")
-        Text("Grup: ${account.groupName ?: "-"} • Sesi: ${account.sessionStatus}")
-        Text("Terakhir aktif: ${account.lastActive?.let { formatTime(it) } ?: "-"}")
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Box(
+            modifier = Modifier.size(56.dp).clip(CircleShape).background(Brush.linearGradient(listOf(NeonOrange, NeonAmber))),
+            contentAlignment = Alignment.Center,
+        ) { Text(account.label.firstOrNull()?.uppercase() ?: "M", color = Color(0xFF1B0E02), fontWeight = FontWeight.ExtraBold, fontSize = 24.sp) }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(account.label, color = TextPrimary, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (account.isActive) StatusPill("AKTIF", NeonOrange)
+            }
+            Text("${account.displayName} • ${account.emailMasked}", color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("Grup ${account.groupName ?: "-"} • ${sessionLabel(account.sessionStatus)}", color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("Terakhir aktif ${account.lastActive?.let { formatTime(it) } ?: "-"}", color = TextMuted.copy(alpha = 0.78f), style = MaterialTheme.typography.bodyMedium)
+        }
     }
+}
+
+fun sessionLabel(status: String): String = when (status) {
+    "confirmed_by_user" -> "Sudah login"
+    "login_window_opened" -> "Jendela login dibuka"
+    "session_removed" -> "Sesi dihapus"
+    "session_remove_pending_restart" -> "Hapus sesi pending restart"
+    else -> "Belum login"
 }
 
 @Composable
@@ -387,46 +636,82 @@ fun AddAccountForm(onSave: (String, String, String, String, String) -> Unit) {
     var email by remember { mutableStateOf("") }
     var group by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Tambah akun", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("Isi metadata lokal saja. Login Muse dilakukan setelah akun dibuat, di jendela muse.ai resmi.")
-        OutlinedTextField(label, { label = it }, label = { Text("Label akun") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(display, { display = it }, label = { Text("Nama tampilan") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(email, { email = it }, label = { Text("Email opsional") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(group, { group = it }, label = { Text("Grup opsional") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(notes, { notes = it }, label = { Text("Catatan opsional") }, modifier = Modifier.fillMaxWidth())
-        Button(onClick = { onSave(label, display, email, group, notes) }, enabled = label.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Simpan akun") }
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatusPill("PROFIL LOKAL", NeonOrange)
+                    Text("Tambah akun Muse", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+                    Text("Isi metadata lokal saja. Login Muse dilakukan setelah akun dibuat, di jendela muse.ai resmi.", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                    GlassTextField(label, { label = it }, "Label akun")
+                    GlassTextField(display, { display = it }, "Nama tampilan")
+                    GlassTextField(email, { email = it }, "Email opsional")
+                    GlassTextField(group, { group = it }, "Grup opsional")
+                    GlassTextField(notes, { notes = it }, "Catatan opsional")
+                    NeonButton("Simpan akun", modifier = Modifier.fillMaxWidth(), enabled = label.isNotBlank()) { onSave(label, display, email, group, notes) }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(8.dp)) }
     }
 }
 
 @Composable
 fun GroupsScreen(groups: List<AccountGroup>, onAdd: (String) -> Unit) {
     var name by remember { mutableStateOf("") }
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Grup akun", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(name, { name = it }, label = { Text("Nama grup") }, modifier = Modifier.weight(1f))
-            Button(onClick = { onAdd(name); name = "" }, enabled = name.isNotBlank()) { Text("Tambah") }
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Grup akun", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+                    Text("Kelompokkan profil lokal, misalnya pribadi, kerja, atau testing.", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        GlassTextField(name, { name = it }, "Nama grup", modifier = Modifier.weight(1f))
+                        NeonButton("Tambah", enabled = name.isNotBlank()) { onAdd(name); name = "" }
+                    }
+                }
+            }
         }
-        if (groups.isEmpty()) Text("Belum ada grup.")
-        groups.forEach { Text("• ${it.name}") }
+        if (groups.isEmpty()) item { EmptyGlass("Belum ada grup", "Grup akan muncul di sini setelah dibuat.") }
+        items(groups) { group ->
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(NeonOrange))
+                    Text(group.name, color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                }
+            }
+        }
+        item { Spacer(Modifier.height(8.dp)) }
     }
 }
 
 @Composable
 fun SecurityScreen(accounts: List<Account>, logs: List<LogEntry>, onLock: () -> Unit) {
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
-            Text("Keamanan", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text("Email lengkap dan catatan dienkripsi lokal dengan passphrase aplikasi. Password Muse tidak disimpan. Cookie sesi dikelola WebView per profil dan tidak diimpor aplikasi.")
-            Text("Multi-profile WebView: ${if (multiProfileSupported()) "didukung" else "tidak didukung"}. Jika tidak didukung, tombol Buka Muse menolak membuka sesi bersama agar akun tidak tercampur.")
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = onLock) { Text("Kunci aplikasi") }
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatusPill("SECURITY CENTER", NeonOrange)
+                    Text("Keamanan lokal", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+                    Text("Email lengkap dan catatan dienkripsi lokal dengan passphrase aplikasi. Password Muse tidak disimpan. Cookie sesi dikelola WebView per profil dan tidak diimpor aplikasi.", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                    Text(if (multiProfileSupported()) "Multi-profile WebView didukung di perangkat ini." else "Multi-profile tidak didukung; Buka Muse menolak sesi bersama agar akun tidak tercampur.", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                    NeonButton("Kunci aplikasi", modifier = Modifier.fillMaxWidth()) { onLock() }
+                }
+            }
         }
-        item { Text("Akun", fontWeight = FontWeight.Bold) }
-        items(accounts) { Text("${it.label}: ${it.sessionStatus}") }
-        item { Text("Log", fontWeight = FontWeight.Bold) }
-        items(logs) { Text("${formatTime(it.created)} • ${it.message}") }
+        item { SectionTitle("Status akun") }
+        if (accounts.isEmpty()) item { EmptyGlass("Belum ada akun", "Status sesi akun akan muncul di sini.") }
+        items(accounts) { account ->
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(account.label, color = TextPrimary, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    StatusPill(sessionLabel(account.sessionStatus), if (account.sessionStatus == "confirmed_by_user") Success else NeonOrange)
+                }
+            }
+        }
+        item { SectionTitle("Log aktivitas") }
+        items(logs) { log -> LogGlass(log) }
+        item { Spacer(Modifier.height(8.dp)) }
     }
 }
 
