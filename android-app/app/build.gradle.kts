@@ -12,8 +12,8 @@ android {
         applicationId = "com.astr.museaccountmanager"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0-android-ui"
+        versionCode = 3
+        versionName = "0.2.1-android-ui-fix"
     }
 
     buildTypes {

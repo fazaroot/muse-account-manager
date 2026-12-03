@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -321,13 +323,14 @@ fun App(db: AccountDb) {
                 )
             } else {
                 var tab by remember { mutableStateOf(0) }
-                Column(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
                     AppHeader(accounts.firstOrNull { it.isActive })
                     Box(modifier = Modifier.weight(1f)) {
                         when (tab) {
-                            0 -> Dashboard(accounts, groups, logs)
+                            0 -> Dashboard(accounts, groups, logs) { tab = 2 }
                             1 -> AccountList(
                                 accounts = accounts,
+                                onAddAccount = { tab = 2 },
                                 onOpen = { account -> openClaude(context, db, account) { refresh++ } },
                                 onConfirm = { account -> db.setSession(account.id, "confirmed_by_user"); refresh++ },
                                 onActive = { account -> db.setActive(account.id); db.log(account.id, "Akun aktif: ${account.label}"); refresh++ },
@@ -343,6 +346,7 @@ fun App(db: AccountDb) {
                             else -> SecurityScreen(accounts, logs) { passphrase = null }
                         }
                     }
+                    Text("Faza X TCP • by Astr", color = TextMuted.copy(alpha = 0.72f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp))
                     BottomNav(tab) { tab = it }
                 }
             }
@@ -357,9 +361,9 @@ fun NeonBackground(content: @Composable () -> Unit) {
             Brush.verticalGradient(listOf(Color(0xFF05060F), Color(0xFF0B1020), Color(0xFF170B12))),
         ),
     ) {
-        Box(modifier = Modifier.offset(x = (-90).dp, y = (-130).dp).size(280.dp).clip(CircleShape).background(NeonOrange.copy(alpha = 0.18f)))
-        Box(modifier = Modifier.align(Alignment.TopEnd).offset(x = 90.dp, y = 30.dp).size(240.dp).clip(CircleShape).background(Color(0xFF7C3AED).copy(alpha = 0.16f)))
-        Box(modifier = Modifier.align(Alignment.BottomStart).offset(x = (-70).dp, y = 90.dp).size(220.dp).clip(CircleShape).background(NeonAmber.copy(alpha = 0.10f)))
+        Box(modifier = Modifier.offset(x = (-130).dp, y = (-170).dp).size(190.dp).clip(CircleShape).background(NeonOrange.copy(alpha = 0.10f)))
+        Box(modifier = Modifier.align(Alignment.TopEnd).offset(x = 120.dp, y = (-40).dp).size(180.dp).clip(CircleShape).background(Color(0xFF7C3AED).copy(alpha = 0.10f)))
+        Box(modifier = Modifier.align(Alignment.BottomStart).offset(x = (-110).dp, y = 120.dp).size(170.dp).clip(CircleShape).background(NeonAmber.copy(alpha = 0.06f)))
         content()
     }
 }
@@ -380,7 +384,7 @@ fun GlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
 @Composable
 fun AppHeader(active: Account?) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 10.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -390,7 +394,7 @@ fun AppHeader(active: Account?) {
         ) { Text("M", color = Color(0xFF1B0E02), fontWeight = FontWeight.ExtraBold, fontSize = 28.sp) }
         Column(modifier = Modifier.weight(1f)) {
             Text("Muse", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-            Text(active?.let { "Aktif: ${it.label}" } ?: "Account Control Center", color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(active?.let { "Aktif: ${it.label}" } ?: "Faza X TCP • Account Control Center", color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         StatusPill("LOCAL", NeonOrange)
     }
@@ -399,9 +403,9 @@ fun AppHeader(active: Account?) {
 @Composable
 fun BottomNav(selected: Int, onSelect: (Int) -> Unit) {
     val items = listOf("Home", "Akun", "Tambah", "Grup", "Aman")
-    Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = 8.dp)) {
+    Box(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 14.dp, top = 8.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Color.White.copy(alpha = 0.07f)).border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)).padding(6.dp),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Color(0xFF0D1424).copy(alpha = 0.94f)).border(1.dp, NeonOrange.copy(alpha = 0.28f), RoundedCornerShape(28.dp)).padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             items.forEachIndexed { index, label ->
@@ -409,10 +413,10 @@ fun BottomNav(selected: Int, onSelect: (Int) -> Unit) {
                 Box(
                     modifier = Modifier.weight(1f).clip(RoundedCornerShape(22.dp))
                         .background(if (active) Brush.linearGradient(listOf(NeonOrange, NeonAmber)) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
-                        .clickable { onSelect(index) }.padding(vertical = 11.dp),
+                        .clickable { onSelect(index) }.padding(vertical = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(label, color = if (active) Color(0xFF1B0E02) else TextMuted, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    Text(label, color = if (active) Color(0xFF1B0E02) else TextPrimary.copy(alpha = 0.82f), style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 }
             }
         }
@@ -476,7 +480,7 @@ fun LockScreen(hasVault: Boolean, onSetup: (String) -> Unit, onUnlock: (String) 
     var pass by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     val context = LocalContext.current
-    Box(modifier = Modifier.fillMaxSize().padding(22.dp), contentAlignment = Alignment.Center) {
+    Box(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(22.dp), contentAlignment = Alignment.Center) {
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Box(
@@ -496,13 +500,14 @@ fun LockScreen(hasVault: Boolean, onSetup: (String) -> Unit, onUnlock: (String) 
                     else if (!hasVault && pass != confirm) Toast.makeText(context, "Passphrase tidak sama", Toast.LENGTH_SHORT).show()
                     else if (hasVault) onUnlock(pass) else onSetup(pass)
                 }
+                Text("Faza X TCP • by Astr", color = TextMuted.copy(alpha = 0.72f), style = MaterialTheme.typography.labelSmall)
             }
         }
     }
 }
 
 @Composable
-fun Dashboard(accounts: List<Account>, groups: List<AccountGroup>, logs: List<LogEntry>) {
+fun Dashboard(accounts: List<Account>, groups: List<AccountGroup>, logs: List<LogEntry>, onAddAccount: () -> Unit) {
     val active = accounts.firstOrNull { it.isActive }
     LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
@@ -531,7 +536,7 @@ fun Dashboard(accounts: List<Account>, groups: List<AccountGroup>, logs: List<Lo
             }
         }
         item { SectionTitle("Akun terbaru") }
-        if (accounts.isEmpty()) item { EmptyGlass("Belum ada akun", "Tambahkan akun dari menu Tambah, lalu login di jendela Muse resmi.") }
+        if (accounts.isEmpty()) item { EmptyGlass("Belum ada akun", "Tambahkan akun dari menu Tambah, lalu login di jendela Muse resmi.", "Tambah akun", onAddAccount) }
         items(accounts.take(5)) { account -> AccountSummaryCard(account) }
         item { SectionTitle("Aktivitas terakhir") }
         if (logs.isEmpty()) item { EmptyGlass("Belum ada aktivitas", "Log lokal akan muncul setelah akun ditambah atau sesi dibuka.") }
@@ -556,11 +561,12 @@ fun SectionTitle(text: String) {
 }
 
 @Composable
-fun EmptyGlass(title: String, body: String) {
+fun EmptyGlass(title: String, body: String, actionText: String? = null, onAction: (() -> Unit)? = null) {
     GlassCard(modifier = Modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, color = TextPrimary, style = MaterialTheme.typography.titleMedium)
             Text(body, color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+            if (actionText != null && onAction != null) NeonButton(actionText, modifier = Modifier.fillMaxWidth()) { onAction() }
         }
     }
 }
@@ -573,10 +579,11 @@ fun LogGlass(log: LogEntry) {
 }
 
 @Composable
-fun AccountList(accounts: List<Account>, onOpen: (Account) -> Unit, onConfirm: (Account) -> Unit, onActive: (Account) -> Unit, onRemoveSession: (Account) -> Unit, onDelete: (Account) -> Unit) {
+fun AccountList(accounts: List<Account>, onAddAccount: () -> Unit, onOpen: (Account) -> Unit, onConfirm: (Account) -> Unit, onActive: (Account) -> Unit, onRemoveSession: (Account) -> Unit, onDelete: (Account) -> Unit) {
     LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item { Spacer(Modifier.height(4.dp)) }
         item { SectionTitle("Semua akun") }
-        if (accounts.isEmpty()) item { EmptyGlass("Belum ada akun", "Buat profil lokal pertama dari menu Tambah.") }
+        if (accounts.isEmpty()) item { EmptyGlass("Belum ada akun", "Buat profil lokal pertama dari menu Tambah.", "Tambah akun", onAddAccount) }
         items(accounts) { account ->
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
