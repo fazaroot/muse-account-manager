@@ -33,6 +33,7 @@ jobs:
         with:
           name: muse-account-manager-android-debug-apk
           path: android-app/app/build/outputs/apk/debug/*.apk
+          retention-days: 7
           if-no-files-found: error
       - name: Decode release keystore
         env:
@@ -52,4 +53,5 @@ jobs:
         with:
           name: muse-account-manager-android-release-apk
           path: android-app/app/build/outputs/apk/release/*.apk
+          retention-days: 7
           if-no-files-found: error

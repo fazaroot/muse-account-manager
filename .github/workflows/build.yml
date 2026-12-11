@@ -56,3 +56,4 @@ jobs:
           path: |
             target/release/bundle/**
             target/release/muse-account-manager*
+          retention-days: 7
