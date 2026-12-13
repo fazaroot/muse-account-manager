@@ -112,6 +112,7 @@ data class Account(
     val unreadCount: Int = 0,
     val repliesToday: Int = 0,
     val lastOpened: Long? = null,
+    val detectedName: String? = null,
 )
 
 data class AccountGroup(val id: String, val name: String)
@@ -151,9 +152,9 @@ object CryptoBox {
     }
 }
 
-class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-manager.db", null, 4) {
+class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-manager.db", null, 5) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE accounts(id TEXT PRIMARY KEY,label TEXT NOT NULL UNIQUE COLLATE NOCASE,display_name TEXT NOT NULL,email_masked TEXT NOT NULL,email_cipher TEXT,group_id TEXT,notes_cipher TEXT,profile_name TEXT NOT NULL UNIQUE,session_status TEXT NOT NULL,last_active INTEGER,created INTEGER NOT NULL,muted INTEGER NOT NULL DEFAULT 0,unread_count INTEGER NOT NULL DEFAULT 0,replies_today INTEGER NOT NULL DEFAULT 0,replies_date TEXT,last_opened INTEGER)")
+        db.execSQL("CREATE TABLE accounts(id TEXT PRIMARY KEY,label TEXT NOT NULL UNIQUE COLLATE NOCASE,display_name TEXT NOT NULL,email_masked TEXT NOT NULL,email_cipher TEXT,group_id TEXT,notes_cipher TEXT,profile_name TEXT NOT NULL UNIQUE,session_status TEXT NOT NULL,last_active INTEGER,created INTEGER NOT NULL,muted INTEGER NOT NULL DEFAULT 0,unread_count INTEGER NOT NULL DEFAULT 0,replies_today INTEGER NOT NULL DEFAULT 0,replies_date TEXT,last_opened INTEGER,detected_name TEXT)")
         db.execSQL("CREATE TABLE account_groups(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE COLLATE NOCASE)")
         db.execSQL("CREATE TABLE activity_logs(id TEXT PRIMARY KEY,account_id TEXT,message TEXT NOT NULL,created INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
@@ -170,6 +171,7 @@ class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-mana
         addColumnIfMissing(db, "accounts", "replies_today", "INTEGER NOT NULL DEFAULT 0")
         addColumnIfMissing(db, "accounts", "replies_date", "TEXT")
         addColumnIfMissing(db, "accounts", "last_opened", "INTEGER")
+        addColumnIfMissing(db, "accounts", "detected_name", "TEXT")
         db.execSQL("CREATE TABLE IF NOT EXISTS chat_directory(id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT NOT NULL,chat_id TEXT NOT NULL UNIQUE,kind TEXT NOT NULL,allow_send INTEGER NOT NULL,created INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS bridge_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,correlation_id TEXT NOT NULL UNIQUE,action TEXT NOT NULL,chat_ref TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,prompt TEXT NOT NULL,account_label TEXT NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL)")
@@ -252,7 +254,7 @@ class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-mana
     fun accounts(): List<Account> {
         val groupNames = groups().associate { it.id to it.name }
         val active = activeId()
-        return readableDatabase.query("accounts", arrayOf("id", "label", "display_name", "email_masked", "group_id", "profile_name", "session_status", "last_active", "muted", "unread_count", "replies_today", "replies_date", "last_opened"), null, null, null, null, "label COLLATE NOCASE").use { cursor ->
+        return readableDatabase.query("accounts", arrayOf("id", "label", "display_name", "email_masked", "group_id", "profile_name", "session_status", "last_active", "muted", "unread_count", "replies_today", "replies_date", "last_opened", "detected_name"), null, null, null, null, "label COLLATE NOCASE").use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
                     val id = cursor.getString(0)
@@ -272,6 +274,7 @@ class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-mana
                             unreadCount = cursor.getInt(9),
                             repliesToday = if (repliesDate == todayString()) cursor.getInt(10) else 0,
                             lastOpened = if (cursor.isNull(12)) null else cursor.getLong(12),
+                            detectedName = if (cursor.isNull(13)) null else cursor.getString(13),
                         ),
                     )
                 }
@@ -319,6 +322,13 @@ class AccountDb(context: Context) : SQLiteOpenHelper(context, "muse-account-mana
             put("last_active", now)
             put("unread_count", 0)
         }, "id=?", arrayOf(id))
+    }
+
+    fun setDetectedName(profileName: String, title: String?) {
+        val clean = title?.trim()?.replace(Regex("\\s+"), " ")?.take(60).orEmpty()
+        val generic = setOf("muse", "muse.ai", "login", "sign in", "masuk", "new chat", "chat baru", "home", "beranda")
+        if (clean.isEmpty() || clean.lowercase() in generic) return
+        writableDatabase.update("accounts", ContentValues().apply { put("detected_name", clean) }, "profile_name=?", arrayOf(profileName))
     }
 
     fun recordReplyFinished(profileName: String, visible: Boolean): Account? {
@@ -914,7 +924,7 @@ fun AccountCard(account: Account) {
                 if (account.unreadCount > 0) StatusPill("${account.unreadCount} BARU", Success)
                 if (account.muted) StatusPill("BISU", Danger)
             }
-            Text("${account.displayName} • ${account.emailMasked}", color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(account.detectedName?.let { "$it • ${account.displayName} • ${account.emailMasked}" } ?: "${account.displayName} • ${account.emailMasked}", color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("Grup ${account.groupName ?: "-"} • ${sessionLabel(account.sessionStatus)}", color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("Balasan hari ini ${account.repliesToday} • Belum dibaca ${account.unreadCount}", color = TextMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("Terakhir dibuka ${account.lastOpened?.let { formatTime(it) } ?: account.lastActive?.let { formatTime(it) } ?: "-"}", color = TextMuted.copy(alpha = 0.78f), style = MaterialTheme.typography.bodyMedium)

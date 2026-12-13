@@ -31,6 +31,26 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -209,6 +229,14 @@ class MuseWebViewActivity : ComponentActivity() {
                         var progress by remember { mutableStateOf(0) }
                         var status by remember { mutableStateOf("Memuat muse.ai...") }
                         var errorText by remember { mutableStateOf<String?>(null) }
+                        val dockDb = remember { AccountDb(this@MuseWebViewActivity) }
+                        var dockAccounts by remember { mutableStateOf(dockDb.accounts()) }
+                        var detectedTitle by remember { mutableStateOf<String?>(null) }
+                        LaunchedEffect(detectedTitle) {
+                            val title = detectedTitle ?: return@LaunchedEffect
+                            dockDb.setDetectedName(profileName, title)
+                            dockAccounts = dockDb.accounts()
+                        }
                         BackHandler {
                             val current = webView
                             if (current != null && current.canGoBack()) current.goBack() else finish()
@@ -299,6 +327,9 @@ class MuseWebViewActivity : ComponentActivity() {
                                                 }
                                             }
                                             view.webChromeClient = object : WebChromeClient() {
+                                                override fun onReceivedTitle(view: WebView?, title: String?) {
+                                                    if (view?.url?.let { Uri.parse(it).host } == "muse.ai") detectedTitle = title
+                                                }
                                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                                     progress = newProgress
                                                 }
@@ -354,10 +385,189 @@ class MuseWebViewActivity : ComponentActivity() {
                                         ) { Text("Buka di browser (sesi tidak terisolasi)", color = Color(0xFFF8FAFC), fontWeight = FontWeight.Bold) }
                                     }
                                 }
+                                FloatingDock(
+                                    accounts = dockAccounts,
+                                    currentProfile = profileName,
+                                    db = dockDb,
+                                    onSwitch = { account ->
+                                        dockDb.markOpened(account.id)
+                                        dockDb.setActive(account.id)
+                                        startActivity(Intent(this@MuseWebViewActivity, MuseWebViewActivity::class.java).apply {
+                                            putExtra(EXTRA_PROFILE, account.profileName)
+                                            putExtra(EXTRA_LABEL, account.label)
+                                            putExtra(EXTRA_URL, "https://muse.ai/")
+                                        })
+                                        finish()
+                                    },
+                                )
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun accountInitials(label: String): String =
+    label.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.take(2)
+        .joinToString("") { it.first().uppercase() }.ifEmpty { "M" }
+
+@androidx.compose.runtime.Composable
+fun FloatingDock(
+    accounts: List<Account>,
+    currentProfile: String,
+    db: AccountDb,
+    onSwitch: (Account) -> Unit,
+) {
+    val density = LocalDensity.current
+    var container by remember { mutableStateOf(IntSize.Zero) }
+    var hidden by remember { mutableStateOf(db.setting("dock_hidden") == "1") }
+    var panelOpen by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf(false) }
+    // Posisi sebagai fraksi 0..1 dari area bebas, tersimpan antar sesi.
+    var fracX by remember { mutableStateOf(db.setting("dock_frac_x")?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f) }
+    var fracY by remember { mutableStateOf(db.setting("dock_frac_y")?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 0.45f) }
+    val dockSizePx = with(density) { 54.dp.roundToPx() }
+    val marginPx = with(density) { 10.dp.roundToPx() }
+    val freeX = (container.width - dockSizePx - marginPx * 2).coerceAtLeast(0)
+    val freeY = (container.height - dockSizePx - marginPx * 2).coerceAtLeast(0)
+    val current = accounts.firstOrNull { it.profileName == currentProfile }
+
+    Box(modifier = Modifier.fillMaxSize().onSizeChanged { container = it }) {
+        if (container.width == 0) return@Box
+        if (hidden) {
+            // Tab tepi kecil untuk menampilkan dock lagi.
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(if (fracX > 0.5f) container.width - marginPx - with(density) { 18.dp.roundToPx() } else marginPx, marginPx + (fracY * freeY).toInt()) }
+                    .size(width = 18.dp, height = 54.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xFF101827).copy(alpha = 0.92f))
+                    .border(1.dp, Color(0xFFFF7A18).copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                    .clickable {
+                        hidden = false
+                        db.setSetting("dock_hidden", "0")
+                    },
+                contentAlignment = Alignment.Center,
+            ) { Text(if (fracX > 0.5f) "‹" else "›", color = Color(0xFFFFB020), fontWeight = FontWeight.Bold) }
+            return@Box
+        }
+
+        // Panel daftar akun.
+        AnimatedVisibility(
+            visible = panelOpen,
+            enter = fadeIn() + scaleIn(initialScale = 0.92f),
+            exit = fadeOut() + scaleOut(targetScale = 0.92f),
+            modifier = Modifier
+                .offset {
+                    val panelW = with(density) { 248.dp.roundToPx() }
+                    val x = if (fracX > 0.5f) container.width - marginPx - panelW else marginPx
+                    val y = (marginPx + (fracY * freeY).toInt() - with(density) { 40.dp.roundToPx() })
+                        .coerceIn(marginPx, (container.height - with(density) { 320.dp.roundToPx() }).coerceAtLeast(marginPx))
+                    IntOffset(x, y)
+                },
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(248.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xFF0B1220).copy(alpha = 0.97f))
+                    .border(1.dp, Color(0xFFFF7A18).copy(alpha = 0.4f), RoundedCornerShape(22.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Ganti akun", color = Color(0xFFF8FAFC), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    Text(
+                        "Sembunyikan",
+                        color = Color(0xFFA7B0C0),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable {
+                            panelOpen = false
+                            hidden = true
+                            db.setSetting("dock_hidden", "1")
+                        }.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.heightIn(max = 264.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    accounts.forEach { account ->
+                        val active = account.profileName == currentProfile
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                                .background(if (active) Color(0xFFFF7A18).copy(alpha = 0.16f) else Color.White.copy(alpha = 0.05f))
+                                .border(1.dp, if (active) Color(0xFFFF7A18).copy(alpha = 0.6f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                                .clickable {
+                                    panelOpen = false
+                                    if (!active) onSwitch(account)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier.size(38.dp).clip(CircleShape)
+                                    .background(Brush.linearGradient(listOf(Color(0xFFFF7A18), Color(0xFFFFB020)))),
+                                contentAlignment = Alignment.Center,
+                            ) { Text(accountInitials(account.label), color = Color(0xFF1B0E02), fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.labelMedium) }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(account.label, color = Color(0xFFF8FAFC), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    account.detectedName ?: sessionLabel(account.sessionStatus),
+                                    color = Color(0xFFA7B0C0),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (account.unreadCount > 0) {
+                                Box(modifier = Modifier.clip(CircleShape).background(Color(0xFF22C55E)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                    Text(account.unreadCount.coerceAtMost(99).toString(), color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (active) Text("●", color = Color(0xFFFFB020), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    if (accounts.isEmpty()) {
+                        Text("Belum ada akun lain", color = Color(0xFFA7B0C0), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        // Tombol dock melayang: ketuk buka panel, geser untuk pindah, menempel tepi saat dilepas.
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(marginPx + (fracX * freeX).toInt(), marginPx + (fracY * freeY).toInt()) }
+                .size(54.dp)
+                .clip(CircleShape)
+                .background(Brush.linearGradient(listOf(Color(0xFFFF7A18), Color(0xFFFFB020))))
+                .border(2.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                .pointerInput(freeX, freeY) {
+                    detectDragGestures(
+                        onDragStart = { dragging = true },
+                        onDragEnd = {
+                            dragging = false
+                            fracX = if (fracX > 0.5f) 1f else 0f
+                            db.setSetting("dock_frac_x", fracX.toString())
+                            db.setSetting("dock_frac_y", fracY.toString())
+                        },
+                        onDragCancel = { dragging = false },
+                    ) { change, dragAmount ->
+                        change.consume()
+                        if (freeX > 0) fracX = (fracX + dragAmount.x / freeX).coerceIn(0f, 1f)
+                        if (freeY > 0) fracY = (fracY + dragAmount.y / freeY).coerceIn(0f, 1f)
+                    }
+                }
+                .clickable { if (!dragging) panelOpen = !panelOpen },
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(accountInitials(current?.label ?: "M"), color = Color(0xFF1B0E02), fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleSmall)
+                Text("DOCK", color = Color(0xFF1B0E02).copy(alpha = 0.75f), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
